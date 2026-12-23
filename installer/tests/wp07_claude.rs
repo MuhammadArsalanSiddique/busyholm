@@ -276,7 +276,11 @@ fn symlinked_settings_and_loose_modes_are_handled_safely() {
     std::fs::write(&real, b"{}\n").unwrap();
     symlink(&real, sb.settings()).unwrap();
     match sb.installer().plan_install(&[Component::ClaudeHooks], &sb.sources) {
-        Err(InstallError::Symlink { .. }) => {}
+        Err(e @ InstallError::Symlink { .. }) => {
+            // there is no setting for another file, so the message must name something the user can do
+            let text = e.to_string();
+            assert!(!text.contains("point Busyholm at") && text.contains("replace the link"), "{text}");
+        }
         other => panic!("a symlinked settings file must be refused, got {other:?}"),
     }
     assert_eq!(std::fs::read(&real).unwrap(), b"{}\n");

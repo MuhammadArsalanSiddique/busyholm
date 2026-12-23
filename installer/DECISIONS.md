@@ -38,7 +38,7 @@ Written 2026-10-12. Contract-level points are in `contracts/CHANGES.md` under "F
   (`padding`, `refreshInterval`) are kept. Anything else is refused rather than replaced.
 - Claude entries: one matcher group per mapped event (13), no `matcher`, `async: true`, `timeout: 2`. Codex: 10 events,
   `async: true`, `timeout` 3 for `SessionEnd`/`Interrupt` (Codex's maximum) and 5 otherwise; `PreCompact`/`PostCompact` are not hooked.
-- Symlinked config files are refused (SPEC 5.6 style "no symlink following"); the message says to point at the real file.
+- Symlinked config files are refused (SPEC 5.6 style "no symlink following"); the message says to replace the link with the real file.
   Easy to flip if dotfile-manager users complain.
 - The OpenCode plugin is copied from WP-06's `busyholm.js` with only the `RUNTIME_FILE_OVERRIDE` line replaced. A file already at
   that path that Busyholm did not write is never overwritten; an edited copy is left in place on disconnect.

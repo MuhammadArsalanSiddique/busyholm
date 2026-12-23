@@ -38,6 +38,11 @@ impl RealCollector {
     }
 }
 
+/// CLAUDE_CONFIG_DIR or ~/.claude; CODEX_HOME or ~/.codex: the same folders Connect edits.
+pub fn roots() -> Roots {
+    Roots::from_env_with(&crate::shell_env::var)
+}
+
 impl Collector for RealCollector {
     fn name(&self) -> &'static str {
         "collector"
@@ -51,9 +56,9 @@ impl Collector for RealCollector {
         let clock: Arc<dyn Clock> = Arc::new(SystemClock);
         let bus = EventBus::bounded(4096);
         let sender = bus.sender();
-        // CLAUDE_CONFIG_DIR or ~/.claude; CODEX_HOME or ~/.codex. The sidecar router maps the hook BODY the
-        // shim posts (a NormalizedMapper would answer every real hook with 400, INTEGRATION.md section 2).
-        let roots = Roots::from_environment();
+        // The sidecar router maps the hook BODY the shim posts (a NormalizedMapper would answer every real
+        // hook with 400, INTEGRATION.md section 2).
+        let roots = roots();
         let done = AtomicBool::new(false);
         let skip_flush = self.skip_flush.clone();
         // INT-2: the installer's hook state goes to this run's bus; the link replays the newest reports now.

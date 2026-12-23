@@ -341,7 +341,7 @@ impl Connector {
 /// Real-world construction for the shell (not used by tests, which build a [`Layout`] from temp folders).
 pub fn from_env(data_dir: PathBuf, hooks: HooksLink) -> Connector {
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_default();
-    let layout = Layout::from_env_with(&home, data_dir, &|k| std::env::var(k).ok());
+    let layout = Layout::from_env_with(&home, data_dir, &crate::shell_env::var);
     Connector::shipping(layout, default_sources(), home).with_hooks(hooks)
 }
 

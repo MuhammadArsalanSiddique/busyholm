@@ -57,7 +57,7 @@ impl std::fmt::Display for InstallError {
             WrongShape { path, detail } => write!(f, "{} has an unexpected shape ({detail}); nothing was changed", path.display()),
             NotUtf8 { path } => write!(f, "{} is not valid UTF-8; nothing was changed", path.display()),
             ChangedSincePreview { path } => write!(f, "{} changed after the preview; nothing was written", path.display()),
-            Symlink { path } => write!(f, "{} is a symbolic link; point Busyholm at the real file instead", path.display()),
+            Symlink { path } => write!(f, "{} is a symbolic link, and Busyholm does not follow links here; replace the link with the real file or folder, then try again", path.display()),
             NotRegularFile { path } => write!(f, "{} is not a regular file", path.display()),
             TooLarge { path } => write!(f, "{} is unusually large; nothing was changed", path.display()),
             Io { path, source } => write!(f, "{}: {source}", path.display()),

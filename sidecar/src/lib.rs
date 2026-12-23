@@ -126,9 +126,13 @@ pub struct Roots {
 impl Roots {
     /// `CLAUDE_CONFIG_DIR` else `~/.claude`; `CODEX_HOME` else `~/.codex`, plus `sessions`.
     pub fn from_environment() -> Roots {
-        let claude = ClaudeConfig::from_environment().map(|c| c.root);
+        Roots::from_env_with(&|k| std::env::var(k).ok())
+    }
+    /// The same, with the two variables looked up by the caller.
+    pub fn from_env_with(get: &dyn Fn(&str) -> Option<String>) -> Roots {
         let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
-        let codex_home = std::env::var_os("CODEX_HOME").filter(|v| !v.is_empty()).map(PathBuf::from)
+        let claude = home.as_deref().map(|h| ClaudeConfig::resolve(h, get("CLAUDE_CONFIG_DIR").as_deref()).root);
+        let codex_home = get("CODEX_HOME").filter(|v| !v.is_empty()).map(PathBuf::from)
             .or_else(|| home.map(|h| h.join(".codex")));
         Roots { claude, codex_sessions: codex_home.map(|h| h.join("sessions")) }
     }

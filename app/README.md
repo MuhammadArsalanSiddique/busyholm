@@ -97,6 +97,12 @@ Errors: a command that fails rejects its promise with the error string (Tauri's 
 
 Click-through is decided by the core, not the page: the core polls the cursor (30 Hz within 48 px of the strip, 4 Hz otherwise, not at all while hidden) and makes the window clickable only while the cursor is inside one of the page's HitRects. While the window is clickable the page receives ordinary mouse events, so hover and click handling stay in the page.
 
+## Which agent folders are used
+
+Connect edits `settings.json` in `CLAUDE_CONFIG_DIR` (default `~/.claude`) and `hooks.json` in `CODEX_HOME` (default `~/.codex`), and the collector watches the same folders (`src/shell_env.rs`). An app opened from Finder, the Dock or at login does not get the variables that `~/.zshrc` exports, so on macOS Busyholm then asks the login shell once, at start, for these two variables only. A shell that takes longer than 5 seconds is not waited for, and the default folders are used. Onboarding and Settings show the file before anything is written.
+
+A settings file that is a symbolic link is refused, because Busyholm does not change files through links.
+
 ## Running
 
 ```

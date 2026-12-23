@@ -1190,6 +1190,7 @@ pub fn run() {
     let opts = crate::opts::parse(std::env::args());
     crate::testlog::init(opts.test_log.clone());
     log("start", json!({ "pid": std::process::id(), "version": env!("CARGO_PKG_VERSION"), "os": OS.as_str() }));
+    crate::shell_env::prepare();
 
     let builder = tauri::Builder::default();
     // One Busyholm per user: a second launch focuses the running app's details window and exits.

@@ -14,7 +14,7 @@ A cozy papercut river island that lives along the bottom of your screen and grow
 ## Features
 
 - **A strip along the bottom of the screen.** It floats above other windows without stealing focus, is click-through except where a resident or object is, and hides itself while another app is fullscreen.
-- **Real agent activity.** Collectors read Claude Code, Codex and OpenCode activity (hooks, status line, transcripts and activity logs). Antigravity CLI is supported at a basic level.
+- **Real agent activity.** Collectors read Claude Code and Codex activity (hooks, status line, transcripts and activity logs). Adapters for OpenCode and Antigravity CLI are in the repository but not switched on in this version.
 - **Needs-you alerts.** A bell, a flag and an optional notification when an agent is waiting for a permission or an answer.
 - **A world that grows.** A deterministic progression engine turns daily counts (completed turns, working time, active days) into planks, stone and seeds, and those into 12 structures and 24 decorations. Nothing rewards answering faster.
 - **Usage limits as weather.** The five-hour and weekly limit usage that the agents report shows up as sky and clouds.
@@ -36,7 +36,7 @@ Early software, version 0.1.
 
 - macOS 11 or newer (Apple silicon or Intel).
 - Node.js 22.18 or newer and npm.
-- Rust 1.90 or newer (for the app; the collector crates need 1.85). `rustup` is the easiest way.
+- Rust 1.92 or newer (for the app; the collector crates need 1.85). `rustup` is the easiest way.
 - Xcode Command Line Tools on macOS (`xcode-select --install`).
 - Optional, for the browser tests only: `playwright-core` 1.64.0, `axe-core` 4.14.0 and a Chrome or Chromium install.
 
@@ -55,7 +55,7 @@ npm run build                 # release build for this OS (adds the real collect
 npm run build:app             # macOS only: Busyholm.app
 ```
 
-`npm run dev` uses a mock collector by default, so you can see the strip, tray and ambient view before connecting anything. A release build contains the real collector and the `busyholm-hook` helper; onboarding then offers to connect Claude Code, Codex and OpenCode. Connecting makes targeted, previewed, backed-up edits to those agents' config files, and disconnecting removes exactly those entries again.
+`npm run dev` uses a mock collector by default, so you can see the strip, tray and ambient view before connecting anything. A release build contains the real collector and the `busyholm-hook` helper; onboarding then offers to connect Claude Code and Codex. Connecting makes targeted, previewed, backed-up edits to those agents' config files, and disconnecting removes exactly those entries again.
 
 More detail on the shell, its command-line flags and per-OS behaviour is in [`app/README.md`](app/README.md). Packaging scripts with offline gates are in [`packaging/`](packaging/README.md).
 

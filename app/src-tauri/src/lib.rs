@@ -20,6 +20,7 @@ pub mod platform;
 pub mod renderer_stats;
 pub mod settings;
 pub mod shell;
+pub mod shell_env;
 pub mod testlog;
 pub mod world_inputs;
 
