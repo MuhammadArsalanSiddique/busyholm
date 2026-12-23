@@ -1,9 +1,10 @@
 use std::{collections::BTreeMap,sync::Arc};
-use chrono::{Local,TimeZone,Utc,FixedOffset};
+use jiff::{tz::{Offset,TimeZone},Timestamp};
 use busyholm_contracts::{Ledger,common::{Privacy,Tool,Version},ledger::{Counts,DayTotals}};
 
 /// Keeps a hostile timestamp inside the range the calendar library can format (year 9999).
 fn clamp(ms:u64)->i64 {ms.min(253_402_300_799_999) as i64}
+fn timestamp(ms:u64)->Timestamp {Timestamp::from_millisecond(clamp(ms)).unwrap_or(Timestamp::UNIX_EPOCH)}
 pub trait Calendar:Send+Sync {
     fn day(&self,ms:u64)->String;
     fn next_day(&self,ms:u64)->u64 {
@@ -14,11 +15,11 @@ pub trait Calendar:Send+Sync {
 }
 pub struct LocalCalendar;
 impl Calendar for LocalCalendar {
-    fn day(&self,ms:u64)->String { Local.timestamp_millis_opt(clamp(ms)).single().unwrap_or_else(||Local.timestamp_millis_opt(0).unwrap()).format("%Y-%m-%d").to_string() }
+    fn day(&self,ms:u64)->String { timestamp(ms).to_zoned_datetime(TimeZone::system()).strftime("%Y-%m-%d").to_string() }
 }
 pub struct FixedCalendar(pub i32);
 impl Calendar for FixedCalendar {
-    fn day(&self,ms:u64)->String {Utc.timestamp_millis_opt(clamp(ms)).single().unwrap_or_else(||Utc.timestamp_millis_opt(0).unwrap()).with_timezone(&FixedOffset::east_opt(self.0).unwrap()).format("%Y-%m-%d").to_string()}
+    fn day(&self,ms:u64)->String {let offset=Offset::from_seconds(self.0).unwrap_or(Offset::UTC);timestamp(ms).to_zoned_datetime(offset.to_time_zone()).strftime("%Y-%m-%d").to_string()}
 }
 fn empty()->Counts {Counts{turns:0,interrupted_turns:0,sessions:0,working_seconds:0,needs_you:0,errors:0,recovered:0,limit_hits:0,subagent_turns:0}}
 fn field(counts:&mut Counts,counter:Counter)->&mut u32 {

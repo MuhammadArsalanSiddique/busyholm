@@ -15,7 +15,7 @@ sha2 = "=0.10.9"
 hmac = "=0.12.1"
 getrandom = "=0.2.16"
 tiny_http = { version = "=0.12.0", default-features = false }
-chrono = { version = "=0.4.42", default-features = false, features = ["clock", "std"] }
+jiff = "=1.0.3"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

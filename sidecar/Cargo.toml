@@ -20,5 +20,5 @@ busyholm-collector-claude = { path = "../collector-claude" }
 collector-codex = { path = "../collector-codex" }
 # The process scanner only (no OpenCode SQLite poll, so no bundled C library in the app).
 busyholm-collector-wp06 = { path = "../collector-wp06", default-features = false }
-chrono = { version = "=0.4.42", default-features = false, features = ["clock", "std"] }
+jiff = "=1.0.3"
 serde_json = "1"
