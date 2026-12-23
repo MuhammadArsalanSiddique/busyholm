@@ -42,6 +42,8 @@ Early software, version 0.1.
 
 If `cargo` is not on your PATH, `source tools/env.sh` adds the usual Homebrew and `~/.cargo` locations for the current shell.
 
+For a step-by-step walkthrough of installing Busyholm, see the [install guide](docs/install.md).
+
 ## Build and run
 
 ```sh
