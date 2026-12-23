@@ -70,7 +70,7 @@ What moved the numbers in the 2026-10-12 spike harness:
 
 ## Known gaps
 
-- Measured on 2026-10-17 with all processes counted on a busy machine, both `strip-idle` (`1.39% CPU, 219 MiB, 78 wakeups/s`) and `strip-active` (`3.95% CPU, 266 MiB, 252 wakeups/s`) exceed SPEC 6.7 budgets (`1.0% / 150 MiB / 60/s` idle; `3.0% / 150 MiB / 150/s` active); see [`reviews/2026-10-17-perf-attr-argon.md`](../../reviews/2026-10-17-perf-attr-argon.md).
+- Measured on 2026-10-17 with all processes counted on a busy machine, both `strip-idle` (`1.39% CPU, 219 MiB, 78 wakeups/s`) and `strip-active` (`3.95% CPU, 266 MiB, 252 wakeups/s`) exceed SPEC 6.7 budgets (`1.0% / 150 MiB / 60/s` idle; `3.0% / 150 MiB / 150/s` active).
 - Ambient footprint is about 272 MB against about 230 MB.
 - Half render scale makes the ambient view soft on Retina screens. It is the default for live use; the capture view renders at full scale.
 - "Lanterns light one by one" happens through plane rebuilds during a sky transition, so it needs a transition (a sudden jump lights them all at once).

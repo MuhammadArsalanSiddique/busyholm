@@ -34,6 +34,8 @@ jobs:
         run: npm ci
       - name: Run npm tests
         run: npm test
+      - name: Run OpenCode plugin tests
+        run: npm run test:wp06
       - name: Run Rust workspace tests
         run: cargo test --workspace --locked -- --test-threads=1
       - name: Check privacy scanner contract

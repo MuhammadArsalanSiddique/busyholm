@@ -76,10 +76,17 @@ test('the form shows every stored value', async () => {
   await p.ctx.close();
 });
 
+// Every switch that can be used, in page order. The Sound switches are shown but disabled, since nothing plays a sound yet.
+const USABLE_SWITCHES = [
+  'strip.enabled', 'strip.hover_fade', 'strip.show_over_fullscreen',
+  'notifications.needs_you', 'notifications.renotify', 'notifications.long_turn', 'notifications.errors',
+  'other.launch_at_login',
+];
+
 test('every switch sends one whole, valid Settings v1 that changes only that field', async () => {
   const p = await open(START);
   const switches = await p.evaluate(() => [...document.querySelectorAll('input[type="checkbox"][data-path]:not([disabled])')].map((e) => e.dataset.path));
-  assert.ok(switches.length >= 10, 'found ' + switches.length + ' switches');
+  assert.deepEqual(switches, USABLE_SWITCHES);
   let prev = await p.evaluate(() => window.__bhSettings.saved);
   assert.deepEqual(prev, START);
   for (const path of switches) {
@@ -90,8 +97,7 @@ test('every switch sends one whole, valid Settings v1 that changes only that fie
     const v = validate('settings', sent);
     assert.ok(v.ok, path + ': sent settings must be valid Settings v1: ' + JSON.stringify(v.issues));
     const changed = diff(prev, sent);
-    if (path === 'sound.quiet_hours') assert.ok(changed.every((c) => c.startsWith('sound.quiet_hours')) && changed.length >= 1, path + ' changed ' + changed);
-    else assert.deepEqual(changed, [path], path + ' must change only itself');
+    assert.deepEqual(changed, [path], path + ' must change only itself');
     await p.waitForFunction((s) => JSON.stringify(window.__bhSettings.saved) === JSON.stringify(s), sent);
     prev = sent;
   }

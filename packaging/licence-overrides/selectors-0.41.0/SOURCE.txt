@@ -1,0 +1,2 @@
+spdx: MPL-2.0
+https://www.mozilla.org/media/MPL/2.0/index.txt  (canonical MPL-2.0 text: the crate archive and its repository at commit 34d25f741765a0bdb894f8271852e633299352d8 ship no licence file for selectors)
