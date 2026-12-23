@@ -151,7 +151,7 @@ impl OpenCodePoller {
         let immutable = self.want_immutable();
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_URI;
         let target = if immutable { immutable_uri(&self.cfg.db_path) } else { plain_uri(&self.cfg.db_path) };
-        let conn = Connection::open_with_flags(target, flags).map_err(|_| AdapterError::Io)?;
+        let mut conn = Connection::open_with_flags(target, flags).map_err(|_| AdapterError::Io)?;
         conn.busy_timeout(Duration::ZERO).map_err(|_| AdapterError::Io)?;
         conn.pragma_update(None, "query_only", "ON").map_err(|_| AdapterError::Io)?;
         conn.authorizer(Some(authorizer(self.read_log.clone()))).map_err(|_| AdapterError::Io)?;

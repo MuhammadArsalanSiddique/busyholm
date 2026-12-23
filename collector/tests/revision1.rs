@@ -33,7 +33,7 @@ fn wall_clock_changes_do_not_trigger_timeouts() {
 }
 #[test]
 fn concurrent_sessions_accrue_union_wall_time_and_split_local_midnight() {
-    let base=chrono::DateTime::parse_from_rfc3339("2026-10-12T05:59:59+00:00").unwrap().timestamp_millis() as u64;
+    let base="2026-10-12T05:59:59Z".parse::<jiff::Timestamp>().unwrap().as_millisecond() as u64;
     let clock=Arc::new(FakeClock::new(base));let mut c=Collector::with_calendar(clock.clone(),1,Arc::new(FixedCalendar(-21600)));
     c.ingest(event("turn_start",1,base)).unwrap();c.ingest(event("turn_start",2,base)).unwrap();
     clock.advance(4000);c.tick();

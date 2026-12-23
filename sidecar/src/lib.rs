@@ -16,9 +16,12 @@ use std::{io, path::{Path, PathBuf}, sync::Arc, time::SystemTime};
 /// A process start time (ms since the epoch) the way `ps -o lstart` prints it in local time, which is what Claude
 /// Code writes as `procStart` in its session registry.
 pub fn lstart(start_ms: u64) -> String {
-    use chrono::{Local, TimeZone};
-    let seconds = (start_ms / 1000).min(253_402_300_799) as i64;
-    Local.timestamp_opt(seconds, 0).single().map(|t| t.format("%a %b %e %H:%M:%S %Y").to_string()).unwrap_or_default()
+    let milliseconds = (start_ms).min(253_402_300_799_999) as i64;
+    jiff::Timestamp::from_millisecond(milliseconds)
+        .unwrap_or(jiff::Timestamp::UNIX_EPOCH)
+        .to_zoned_datetime(jiff::tz::TimeZone::system())
+        .strftime("%a %b %e %H:%M:%S %Y")
+        .to_string()
 }
 
 /// How often a fresh snapshot is taken when nothing in the registry changed (SPEC 5.6).
