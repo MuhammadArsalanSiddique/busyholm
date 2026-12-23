@@ -20,6 +20,23 @@ NETWORK = re.compile(
     r'\b(?:connect_timeout|Server::http|curl|wget|NWConnection|URLSession|WinHttpOpen|InternetOpen|urllib|requests)\b'
 )
 URL = re.compile(r'\b(?:https?|wss?|ftp)://[^\s"\'<>`)]+')
+# Lines that name an address or a socket but open no network connection. Each entry is one file and the whole line,
+# so any other line in that file is still reported. The vendored plugins ship in the app and are scanned like our code.
+VENDOR = "app/src-tauri/vendor/"
+TAURI_ICON = r'\s*html_(?:logo|favicon)_url = "https://github\.com/tauri-apps/tauri/raw/dev/app-icon\.png",?'
+TAURI_REPOSITORY = r'repository = "https://github\.com/tauri-apps/plugins-workspace"'
+INERT_LINES = {rel: re.compile(line) for rel, line in {
+    "app/src-tauri/Cargo.toml": r'tauri = \{ git = "https://github\.com/tauri-apps/tauri", rev = "[0-9a-f]{40}" \}',
+    VENDOR + "tauri-plugin-notification/Cargo.toml": TAURI_REPOSITORY,
+    VENDOR + "tauri-plugin-notification/permissions/schemas/schema.json":
+        r'\s*"\$schema": "http://json-schema\.org/draft-07/schema#",',
+    VENDOR + "tauri-plugin-notification/src/lib.rs": TAURI_ICON,
+    VENDOR + "tauri-plugin-single-instance/Cargo.toml": TAURI_REPOSITORY,
+    VENDOR + "tauri-plugin-single-instance/src/lib.rs": TAURI_ICON,
+    # A Unix socket only reaches programs on the same computer.
+    VENDOR + "tauri-plugin-single-instance/src/platform_impl/macos.rs":
+        r'\s*match tokio::net::UnixListener::bind\(socket\) \{',
+}.items()}
 # Loopback clients that may call fetch. Each is one named file; the rule for it is in loopback_client_issues.
 LOOPBACK_PREFIX = "http://127.0.0.1:"
 LOOPBACK_FETCH_CLIENTS = {
@@ -118,6 +135,8 @@ def static_network(root):
             loopback_issues = loopback_client_issues(rel, clean) if loopback else []
             issues.extend(loopback_issues)
             for lineno, line in enumerate(clean.splitlines(), 1):
+                if rel in INERT_LINES and INERT_LINES[rel].fullmatch(line):
+                    continue
                 inert = ((rel == "app/src-tauri/tauri.conf.json" and
                           ('"$schema"' in line or '"connect-src"' in line)) or
                          (rel == "ui/src/ui/dom.js" and re.fullmatch(r'\s*const SVG_NS = "http://www.w3.org/2000/svg";\s*', line)))
