@@ -1,57 +1,46 @@
-# Contract, privacy-kit and Rust workspace tests.
-# Runs npm test (TypeScript validators, type-check, privacy kit) and cargo test (Rust crates against
-# the same fixtures), and checks that privacy:check fails a planted canary.
-# Only macOS is enabled: it is the platform the tests were run on. Add ubuntu-latest or
-# windows-latest to the matrix once those runs have been verified.
-
-name: tests
+name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
+    branches: [main]
   workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   test:
-    name: test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest]
-    defaults:
-      run:
-        shell: bash
+    name: test (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Set up Node.js 24
-        uses: actions/setup-node@v4
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
-
-      - name: Set up Rust (stable)
-        uses: dtolnay/rust-toolchain@stable
-
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
       - name: Install pinned npm dependencies
         run: npm ci
-
-      - name: npm test (contracts, type-check, privacy kit)
+      - name: Run npm tests
         run: npm test
-
-      - name: cargo test (Rust crates against the shared fixtures)
-        run: cargo test --workspace --locked
-
-      - name: privacy:check passes the contract fixtures and fails a planted canary
+      - name: Run Rust workspace tests
+        run: cargo test --workspace --locked -- --test-threads=1
+      - name: Check privacy scanner contract
         run: |
           npm run privacy:check -- fixtures/contracts
           mkdir -p "$RUNNER_TEMP/leak"
-          printf 'BHCANARY_ci_planted_1\n' > "$RUNNER_TEMP/leak/out.log"
+          printf '%s\n' 'BHCANARY_ci_planted_1' > "$RUNNER_TEMP/leak/out.log"
           rc=0
           npm run privacy:check -- "$RUNNER_TEMP/leak" || rc=$?
           if [ "$rc" -ne 1 ]; then
