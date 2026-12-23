@@ -81,7 +81,7 @@ WP-11 commands (implemented in `src/shell/wp11_glue.rs` over `src/connect.rs`, `
 
 | Command | Arguments | Returns | Notes |
 |---|---|---|---|
-| `bh_connect_status` | none | `{ parts: [{ part, connected, pending_review, available, path }], any_connected, shim_available }` | Settings, popover, details. `path` shows the home folder as `~`. |
+| `bh_connect_status` | none | `{ parts: [{ part, connected, pending_review, available, path, elsewhere? }], any_connected, shim_available }` | Settings, popover, details. `path` shows the home folder as `~`. `elsewhere` is a sentence for the user, there when the part is connected in another folder than the one used now. |
 | `bh_connect_preview` | `{ parts }` | `{ token, files: [{ path, diff, note, creates, deletes }], notes, noop }` | Settings window only (onboarding runs there). Writes nothing. Parts: `claude_hooks`, `claude_statusline`, `codex_hooks`, `opencode_plugin`. |
 | `bh_disconnect_preview` | `{ parts }` (empty = everything Busyholm installed) | same as above | Settings window only. |
 | `bh_connect_apply` | `{ token }` | the new status, or an error string | Applies exactly the previewed plan, once; refuses if a file changed since the preview. Emits `bh:connect-status`. |
@@ -100,6 +100,8 @@ Click-through is decided by the core, not the page: the core polls the cursor (3
 ## Which agent folders are used
 
 Connect edits `settings.json` in `CLAUDE_CONFIG_DIR` (default `~/.claude`) and `hooks.json` in `CODEX_HOME` (default `~/.codex`), and the collector watches the same folders (`src/shell_env.rs`). An app opened from Finder, the Dock or at login does not get the variables that `~/.zshrc` exports, so on macOS Busyholm then asks the login shell once, at start, for these two variables only. A shell that takes longer than 5 seconds is not waited for, and the default folders are used. Onboarding and Settings show the file before anything is written.
+
+If one of these folders changes after connecting, the hooks stay where they are, and sessions that still use that folder keep raising alerts. Settings shows the file they are in. Connecting in the new folder is refused until the old one is disconnected.
 
 A settings file that is a symbolic link is refused, because Busyholm does not change files through links.
 

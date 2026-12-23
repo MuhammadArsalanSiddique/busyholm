@@ -50,6 +50,7 @@
         for (const p of state.connect.parts) {
           if (state.pending.parts.length === 0 || state.pending.parts.includes(p.part)) {
             p.connected = !state.pending.disconnect;
+            delete p.elsewhere;
             p.pending_review = p.connected && p.part === 'codex_hooks';
           }
         }

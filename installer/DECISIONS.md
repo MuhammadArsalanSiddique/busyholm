@@ -42,6 +42,10 @@ Written 2026-10-12. Contract-level points are in `contracts/CHANGES.md` under "F
   Easy to flip if dotfile-manager users complain.
 - The OpenCode plugin is copied from WP-06's `busyholm.js` with only the `RUNTIME_FILE_OVERRIDE` line replaced. A file already at
   that path that Busyholm did not write is never overwritten; an edited copy is left in place on disconnect.
+- The agent's folder can change after an install (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`). The manifest has one entry per component,
+  so installing a component that is recorded in another folder is refused: disconnect it there first. A link to the same folder
+  is not another folder. Nothing is moved between folders.
+- When a file cannot be written during an install, the entry recorded for it is taken back, because the file did not change.
 - The shim binary is copied to `<data>/bin/busyholm-hook` (0755) and removed with the last consent.
 - Known limits: Windows quoting and `commandWindows` are not done; reinstalling after the manifest was lost would add a second
   set under a new tag (nothing detects entries of an unknown tag); the library does not read the real environment except via

@@ -4,7 +4,7 @@
 // back to the last accepted values; a reload shows what was saved.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { start, DEFAULT_SETTINGS, CONNECT } from '../harness.mjs';
+import { start, axe, DEFAULT_SETTINGS, CONNECT } from '../harness.mjs';
 import { validate } from '../../../contracts/ts/src/validate.ts';
 
 let h;
@@ -158,6 +158,47 @@ test('round trip: what was saved is what a reopened window shows', async () => {
   assert.equal(await q.isChecked('input[data-path="other.reduced_motion"][value="follow_os"]'), true);
   assert.ok(!(await q.evaluate(() => document.documentElement.classList.contains('reduce-motion'))), 'follow_os leaves motion to the OS setting');
   await q.ctx.close();
+});
+
+// Issue 15: the agent's folder changed after the hooks were connected.
+const SAID = 'Busyholm is still connected in ~/.claude/settings.json, so disconnect that before you connect ~/cfg/claude/settings.json.';
+const ELSEWHERE = {
+  ...CONNECT,
+  parts: CONNECT.parts.map((x) => (x.part === 'claude_hooks' ? { ...x, connected: true, elsewhere: SAID } : x)),
+  any_connected: true,
+};
+
+test('hooks in another folder: Settings says where they are and disconnects them', async () => {
+  const p = await h.page({ settings: START, connect: ELSEWHERE, surface: 'settings' }, { viewport: { width: 560, height: 640 } });
+  await p.goto(h.base + 'settings.html');
+  const row = '[data-row-part="claude_hooks"]';
+  await p.waitForSelector(row);
+  assert.equal(await p.textContent(row + ' code.path'), '~/.claude/settings.json');
+  assert.equal(await p.textContent(row + ' .status'), SAID);
+  assert.equal(await p.getAttribute(row + ' .cov-mark', 'data-state'), 'degraded');
+  assert.equal(await p.textContent(row + ' button'), 'Disconnect');
+  if (process.env.SHOTS) await p.screenshot({ path: process.env.SHOTS + '/settings-elsewhere.png' });
+  assert.deepEqual(await axe(p), []);
+  await p.click(row + ' button');
+  await p.waitForSelector('dialog[open]');
+  assert.match(await p.textContent('dialog[open]'), /Disconnect Claude Code hooks\?/);
+  await p.click('dialog[open] #confirm-ok');
+  await p.waitForFunction(() => !document.querySelector('dialog[open]'));
+  assert.equal(await p.textContent(row + ' .status'), 'Not connected');
+  assert.equal(await p.textContent(row + ' button'), 'Connect');
+  assert.deepEqual(p.errors, []);
+  await p.ctx.close();
+});
+
+test('hooks in another folder cannot be chosen in setup, which says why', async () => {
+  const p = await h.page({ settings: START, connect: ELSEWHERE, surface: 'settings', onboarded: false }, { viewport: { width: 720, height: 640 } });
+  await p.goto(h.base + 'onboarding.html?step=choose');
+  await p.waitForSelector('#part-claude_hooks');
+  assert.equal(await p.isDisabled('#part-claude_hooks'), true);
+  assert.equal(await p.textContent('[data-part="claude_hooks"] .ob-path'), SAID);
+  if (process.env.SHOTS) await p.screenshot({ path: process.env.SHOTS + '/setup-elsewhere.png' });
+  assert.deepEqual(p.errors, []);
+  await p.ctx.close();
 });
 
 test('P1-1: Delete everything asks for confirmation, disconnects first and removes the data folder', async () => {

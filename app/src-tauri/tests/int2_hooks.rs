@@ -221,3 +221,18 @@ fn reports_cover_exactly_claude_codex_and_opencode() {
     let tools: Vec<Tool> = r.iter().map(|x| x.0).collect();
     assert_eq!(tools, vec![Tool::Claude, Tool::Codex, Tool::Opencode]);
 }
+
+/// Sessions that still run in the old folder keep sending events, and "missing" would silence their alerts.
+#[test]
+fn hooks_in_another_folder_are_still_told_as_installed() {
+    let mut e = env();
+    let (link, log) = recording_link();
+    connect(&mut e.connector(&link), &[Part::ClaudeHooks, Part::CodexHooks]);
+    e.layout.claude_dir = e.home.join("cfg").join("claude");
+    e.layout.codex_dir = e.home.join("cfg").join("codex");
+    let mut c = e.connector(&link);
+    c.report_hooks();
+    assert_eq!((told(&log, Tool::Claude), told(&log, Tool::Codex)), (Some(H::Installed), Some(H::PendingReview)));
+    c.disconnect_all().unwrap();
+    assert_eq!((told(&log, Tool::Claude), told(&log, Tool::Codex)), (Some(H::Missing), Some(H::Missing)));
+}
