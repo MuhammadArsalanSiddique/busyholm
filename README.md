@@ -42,6 +42,10 @@ Early software, version 0.1.
 
 If `cargo` is not on your PATH, `source tools/env.sh` adds the usual Homebrew and `~/.cargo` locations for the current shell.
 
+## Install
+
+Download `Busyholm-0.1.1.dmg` or `Busyholm-0.1.1.app.zip` from the [v0.1.1 release](https://github.com/draarivpatel-ui/busyholm/releases/tag/v0.1.1) (Apple silicon only), and check it against `SHA256SUMS` on the same page. [INSTALL-UNSIGNED.md](INSTALL-UNSIGNED.md) walks through opening the unsigned app.
+
 ## Build and run
 
 ```sh
