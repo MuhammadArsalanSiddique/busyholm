@@ -44,12 +44,11 @@ pub struct ClaudeConfig {
 }
 
 impl ClaudeConfig {
-    /// `CLAUDE_CONFIG_DIR` (when set and non-empty) wins; otherwise `<home>/.claude`.
+    /// An absolute `CLAUDE_CONFIG_DIR` wins, exactly as written; otherwise `<home>/.claude`. The installer
+    /// (`Layout::from_env_with`) ignores a relative or empty value too, so both use the same folder.
     pub fn resolve(home: &Path, config_dir_env: Option<&str>) -> ClaudeConfig {
-        match config_dir_env.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(dir) => ClaudeConfig { root: PathBuf::from(dir) },
-            None => ClaudeConfig { root: home.join(".claude") },
-        }
+        let root = config_dir_env.map(PathBuf::from).filter(|p| p.is_absolute());
+        ClaudeConfig { root: root.unwrap_or_else(|| home.join(".claude")) }
     }
     /// The default root for this user, from the environment. `None` when no home folder is known.
     pub fn from_environment() -> Option<ClaudeConfig> {

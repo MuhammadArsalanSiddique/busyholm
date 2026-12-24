@@ -124,7 +124,8 @@ pub struct Roots {
 }
 
 impl Roots {
-    /// `CLAUDE_CONFIG_DIR` else `~/.claude`; `CODEX_HOME` else `~/.codex`, plus `sessions`.
+    /// `CLAUDE_CONFIG_DIR` else `~/.claude`; `CODEX_HOME` else `~/.codex`, plus `sessions`. A relative or empty
+    /// value is ignored, as the installer does.
     pub fn from_environment() -> Roots {
         Roots::from_env_with(&|k| std::env::var(k).ok())
     }
@@ -132,7 +133,7 @@ impl Roots {
     pub fn from_env_with(get: &dyn Fn(&str) -> Option<String>) -> Roots {
         let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
         let claude = home.as_deref().map(|h| ClaudeConfig::resolve(h, get("CLAUDE_CONFIG_DIR").as_deref()).root);
-        let codex_home = get("CODEX_HOME").filter(|v| !v.is_empty()).map(PathBuf::from)
+        let codex_home = get("CODEX_HOME").map(PathBuf::from).filter(|p| p.is_absolute())
             .or_else(|| home.map(|h| h.join(".codex")));
         Roots { claude, codex_sessions: codex_home.map(|h| h.join("sessions")) }
     }
