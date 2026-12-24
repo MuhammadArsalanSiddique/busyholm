@@ -29,6 +29,8 @@ export function releaseRemapFlags({ repoRoot = defaultRepoRoot, homeDir = homedi
 /** Environment for release cargo/tauri invocations with CARGO_ENCODED_RUSTFLAGS set. */
 export function releaseCargoEnv({ env = process.env, repoRoot = defaultRepoRoot, homeDir = homedir() } = {}) {
   const out = { ...env };
+  // The hook and Tauri bundle are collected from each workspace's own target directory.
+  delete out.CARGO_TARGET_DIR;
   const existing = out.CARGO_ENCODED_RUSTFLAGS
     ? out.CARGO_ENCODED_RUSTFLAGS.split("\x1f").filter(Boolean)
     : out.RUSTFLAGS
