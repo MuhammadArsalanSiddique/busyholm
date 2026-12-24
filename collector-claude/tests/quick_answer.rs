@@ -17,7 +17,7 @@ fn a_minute_after(status: &str, after_ms: u64) -> AgentState {
     let scratch = Scratch::new("quick-answer");
     std::fs::create_dir_all(scratch.path().join("sessions")).unwrap();
     let clock = Arc::new(FakeClock::new(NOW));
-    let ctx = AdapterContext { clock: clock.clone(), identities: IdentityHasher::new([7; 32]) };
+    let ctx = AdapterContext { clock: clock.clone(), identities: IdentityHasher::new(collector::private_io::random().unwrap()) };
     let mut adapter = ClaudeAdapter::new(ClaudeConfig { root: scratch.path().into() }, Fsx::real());
     let mut collector = Collector::new(clock.clone(), 17);
     let registry = |status: serde_json::Value| {
