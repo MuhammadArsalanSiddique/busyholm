@@ -18,6 +18,17 @@ fn fresh_priority_fixtures_and_expiry() {
         assert_eq!(serde_json::to_value(c.snapshot().agents[0].state).unwrap(),"your_turn","{high} expires");
     }
 }
+#[test]
+fn only_a_registry_answer_newer_than_the_alert_closes_it_while_the_hook_is_fresh() {
+    for (kind,age,state) in [("answered",Some(100),"working"),("turn_interrupted",Some(100),"your_turn"),
+        ("answered",Some(1500),"needs_you"),("turn_interrupted",Some(1500),"needs_you"),("answered",None,"needs_you")] {
+        let clock=Arc::new(FakeClock::new(BASE)); let mut c=Collector::new(clock.clone(),1);
+        c.ingest(event("turn_start","hook",BASE)).unwrap();c.ingest(event("needs_permission","hook",BASE)).unwrap(); clock.advance(1000);
+        let mut e=event(kind,"registry",clock.now_ms());e.confidence=serde_json::from_value(json!("inferred")).unwrap();
+        e.et=age.map(|ms|clock.now_ms()-ms);c.ingest(e).unwrap();
+        assert_eq!(serde_json::to_value(c.snapshot().agents[0].state).unwrap(),state,"{kind} {age:?}");
+    }
+}
 use collector::Clock;
 #[test]
 fn usage_keeps_newest_good_value_and_marks_age_without_guessing() {

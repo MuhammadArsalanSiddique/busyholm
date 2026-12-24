@@ -366,18 +366,19 @@ impl ClaudeCore {
 
         // 4. Registry left busy and nothing explained it: the user interrupted.
         if !rebuild {
-            let mut due: Vec<InstanceId> = self
+            let mut due: Vec<(InstanceId, u64)> = self
                 .left_busy
                 .iter()
                 .filter(|(_, since)| now_ms.saturating_sub(**since) >= GRACE_MS)
-                .map(|(i, _)| i.clone())
+                .map(|(i, since)| (i.clone(), *since))
                 .collect();
             due.sort();
-            for inst in due {
+            for (inst, since) in due {
                 self.left_busy.remove(&inst);
                 if self.dedup.has_open_turn(&inst) {
                     let ev = Draft::new(&env, EventKind::TurnInterrupted, EventSource::Registry, Confidence::Inferred, inst.clone(), env.host(&inst))
                         .account((env.account_of)(&inst))
+                        .et(Some(since))
                         .detail(|d| d.stop_reason = Some(StopReason::Interrupted))
                         .done();
                     self.admit_all(vec![ev], &mut out, mono_ms);
