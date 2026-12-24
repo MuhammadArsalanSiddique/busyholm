@@ -246,11 +246,12 @@ fn map_record(stream: &mut RolloutStream, bytes: &[u8], ctx: &AdapterContext, ro
         },
         EnvelopeKind::SessionMeta => {
             let session = session(serde_json::from_str(envelope.payload?.get()).ok()?, ctx, root)?;
-            let duplicate = stream.session.as_ref().is_some_and(|old| old.instance == session.instance);
-            if !duplicate { *stream = RolloutStream::default(); }
+            // The first header names the file, as in Codex itself: a later one is a copy, in a fork that of the
+            // session it was forked from.
+            if stream.session.is_some() { return Some(Vec::new()); }
             let event = base(&session, EventKind::SessionStart, EventSource::Log, ctx, et);
             stream.session = Some(session);
-            Some(if duplicate { Vec::new() } else { vec![event] })
+            Some(vec![event])
         },
         EnvelopeKind::Event => {
             let message: Message<'_> = serde_json::from_str(envelope.payload?.get()).ok()?;

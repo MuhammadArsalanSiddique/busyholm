@@ -489,3 +489,14 @@ fn deleted_rollout_is_pruned_instead_of_failing_every_rescan() {
     for _ in 0..2 {std::thread::sleep(Duration::from_millis(2100));adapter.poll(&ctx()).unwrap();}
     assert!(adapter.diagnostics().io_errors<=1,"deleted file kept failing: {} errors",adapter.diagnostics().io_errors);
 }
+
+#[test]
+fn a_forked_rollout_stays_its_own_session_after_the_copied_header() {
+    // Codex copies the history of the source session, with its session_meta line, into the file of a fork.
+    let mut adapter=CodexAdapter::new();let mut stream=RolloutStream::default();
+    let meta=|id:&str|envelope("session_meta",json!({"id":id,"source":"cli"}),NOW);
+    let fork=decode(&mut adapter,&mut stream,&meta("SYNTHETIC-FORK"));assert_eq!(fork.len(),1);
+    assert!(decode(&mut adapter,&mut stream,&meta(SID)).is_empty(),"the copied header starts no session");
+    let turn=decode(&mut adapter,&mut stream,&envelope("event_msg",json!({"type":"task_started"}),NOW));
+    assert_eq!(turn[0].instance,fork[0].instance,"the turn belongs to the fork");
+}
