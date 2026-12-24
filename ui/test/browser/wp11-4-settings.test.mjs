@@ -174,6 +174,26 @@ const ELSEWHERE = {
   any_connected: true,
 };
 
+test('Disconnect all shows preview notes before applying any changes', async () => {
+  const p = await h.page({ settings: START, connect: ELSEWHERE, surface: 'settings' });
+  await p.goto(h.base + 'settings.html');
+  const notes = ['Settings folder unavailable.', 'Hooks may still be present.'];
+  await p.evaluate((notes) => {
+    const core = window.__TAURI__.core;
+    const invoke = core.invoke;
+    core.invoke = async (cmd, args) => {
+      const result = await invoke(cmd, args);
+      if (cmd === 'bh_disconnect_preview') result.notes = notes;
+      return result;
+    };
+  }, notes);
+  await p.click('#disconnect-all');
+  await p.waitForSelector('dialog[open]');
+  assert.deepEqual(await p.locator('dialog[open] .file-note').allTextContents(), notes);
+  assert.equal(await p.evaluate(() => window.__fake.calls.some((c) => c.cmd === 'bh_connect_apply')), false);
+  await p.ctx.close();
+});
+
 test('hooks in another folder: Settings says where they are and disconnects them', async () => {
   const p = await h.page({ settings: START, connect: ELSEWHERE, surface: 'settings' }, { viewport: { width: 560, height: 640 } });
   await p.goto(h.base + 'settings.html');
