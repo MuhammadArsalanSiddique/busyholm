@@ -37,7 +37,8 @@
 //!   remembered as answered so their stale copies cannot reopen them.
 //! - `next_due` does not look at prefs (it does not take them); a woken `tick` filters.
 //! - Names: tool display name, plus the agent's ordinal only while the newest snapshot holds more
-//!   than one agent of that tool. Nothing else from a snapshot ever reaches the text.
+//!   than one main agent of that tool. A subagent asks in the terminal of its main agent and is
+//!   named after it, as in the popover. Nothing else from a snapshot ever reaches the text.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -127,9 +128,9 @@ pub struct Notifier {
     /// (agent, request, monotonic time) of answered, replaced or snapshot-closed requests, oldest first.
     answered: VecDeque<(String, String, u64)>,
     answered_at: HashMap<String, AnsweredAt>,
-    /// agent id to (tool, ordinal), from the newest snapshots.
+    /// agent id to (tool, ordinal of the main agent), from the newest snapshots.
     known: HashMap<String, (Tool, u16)>,
-    /// Agents per tool in the newest snapshot.
+    /// Main agents per tool in the newest snapshot.
     tool_counts: HashMap<Tool, usize>,
     /// (agent, t) of long turns already seen, oldest first.
     long_seen: VecDeque<(String, u64)>,
@@ -174,8 +175,11 @@ impl Notifier {
         // Remember tool and ordinal per agent, and how many of each tool there are right now.
         self.tool_counts.clear();
         for a in &s.agents {
-            *self.tool_counts.entry(a.tool).or_insert(0) += 1;
-            self.known.insert(a.id.clone(), (a.tool, a.ordinal));
+            let main = a.parent.as_ref().and_then(|p| s.agents.iter().find(|m| m.id == *p));
+            if main.is_none() {
+                *self.tool_counts.entry(a.tool).or_insert(0) += 1;
+            }
+            self.known.insert(a.id.clone(), (a.tool, main.unwrap_or(a).ordinal));
         }
         let present: HashSet<&str> = s.agents.iter().map(|a| a.id.as_str()).collect();
         let episodes = &self.episodes;

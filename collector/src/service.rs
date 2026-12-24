@@ -11,9 +11,11 @@ pub struct ServiceConfig {
     /// How often the router is polled, in monotonic milliseconds (one wakeup per period; SPEC 6.7 allows 10/s).
     /// An adapter's file notice (`Waker`) polls earlier, at most once per `WAKE_MIN_MS`.
     pub poll_ms:u64,
+    /// When the computer started, if known (`booted_at`): no agent that waited before that still runs.
+    pub booted_at:Option<u64>,
 }
 impl ServiceConfig {
-    pub fn new(data_dir:PathBuf)->Self {Self{data_dir,seed:0,router:None,poll_ms:1000}}
+    pub fn new(data_dir:PathBuf)->Self {Self{data_dir,seed:0,router:None,poll_ms:1000,booted_at:None}}
 }
 
 /// The adapter context the service uses: the shared clock plus the per-install salt stored in the data folder.
@@ -29,6 +31,14 @@ fn quarantine(path:&Path) {
     let mut name=path.file_name().map(|n|n.to_os_string()).unwrap_or_default();name.push(".corrupt");
     let _=std::fs::rename(path,path.with_file_name(name));
     eprintln!("collector: stored_file_quarantined");
+}
+
+/// Saves one file; false when that failed. A full disk must not silence the alerts, so the service goes on with what
+/// it has in memory and the caller tries again later. One line tells about the first failure.
+fn save<T:serde::Serialize>(path:&Path,value:&T,failing:&mut bool)->bool {
+    let ok=private_io::atomic_json(path,value).is_ok();
+    if !ok&&!*failing {eprintln!("collector: stored_file_not_saved");}
+    *failing=!ok;ok
 }
 
 /// Woken polls are at least this far apart, so a burst of file notices (a busy rollout) cannot poll per line.
@@ -77,6 +87,7 @@ pub fn run_service(
     let _salt=private_io::load_salt(&config.data_dir)?;
     let receiver=Receiver::start(&config.data_dir.join("runtime.json"),keys,mapper,bus.sender())?;
     let mut core=Collector::new(clock.clone(),config.seed);
+    let mut failing=false;
     let ledger_path=config.data_dir.join("ledger.json");
     let loaded=if std::fs::symlink_metadata(&ledger_path).is_ok() {
         let ok=private_io::read_json::<Ledger>(&ledger_path,32*1024*1024).ok().and_then(|l|core.load_ledger(l).ok());
@@ -89,14 +100,15 @@ pub fn run_service(
         // SPEC 6.8: a corrupt or missing ledger is replaced by the newest valid backup, written back at once so the
         // restore survives a kill (review r1 H7, review r2 P2-2). With no valid backup the service starts fresh.
         core.ledger().validate().map_err(|_|io::ErrorKind::InvalidData)?;
-        private_io::atomic_json(&ledger_path,core.ledger())?;
+        save(&ledger_path,core.ledger(),&mut failing);
         eprintln!("collector: stored_file_restored_from_backup");
     }
     let mut backed_up=None;
     roll_backup(&config.data_dir,clock.as_ref(),core.ledger(),&mut backed_up);
     let pending_path=config.data_dir.join("pending-alerts.json");
     if std::fs::symlink_metadata(&pending_path).is_ok() {
-        let loaded=private_io::read_json::<PendingAlerts>(&pending_path,256*1024).ok().and_then(|p|core.restore_pending(p).ok());
+        let loaded=private_io::read_json::<PendingAlerts>(&pending_path,256*1024).ok()
+            .map(|mut p|{p.alerts.retain(|a|config.booted_at.map_or(true,|at|a.last_confirmed_at>=at));p}).and_then(|p|core.restore_pending(p).ok());
         if loaded.is_none() {quarantine(&pending_path);}
     }
     // The proof that hooks deliver survives a restart (INT-1); a bad file is set aside like the others.
@@ -115,10 +127,11 @@ pub fn run_service(
     for o in core.tick(){output(o)?;}
     // The loaded ledger goes out at once, so a window does not wait for the first flush.
     output(CollectorOutput::Ledger(core.ledger().clone()))?;
-    let mut pending=core.pending_alerts();pending.validate().map_err(|_|io::ErrorKind::InvalidData)?;
-    private_io::atomic_json(&pending_path,&pending)?;
-    let mut coverage=core.coverage_record();
-    private_io::atomic_json(&coverage_path,&coverage)?;
+    // What is on disk; `None` when it could not be saved.
+    let first=core.pending_alerts();first.validate().map_err(|_|io::ErrorKind::InvalidData)?;
+    let mut pending=save(&pending_path,&first,&mut failing).then_some(first.alerts);
+    let first=core.coverage_record();
+    let mut coverage=save(&coverage_path,&first,&mut failing).then_some(first);
     let sender=bus.sender();
     let mut flushed=clock.monotonic_ms();let mut polled=flushed;let mut persisted=core.ledger().clone();
     // A wake that arrived less than WAKE_MIN_MS after the last poll waits for that gap, then polls.
@@ -148,15 +161,17 @@ pub fn run_service(
         }
         // Persist BEFORE announcing: whatever a window has been shown (an alert, a counted turn) is already on
         // disk, so a kill right after the announcement loses nothing. Counts are written as soon as an event
-        // changes them; pure time accrual is flushed every 30 s.
+        // changes them; pure time accrual is flushed every 30 s. When saving fails the announcement still goes out.
         let mut flushed_now=false;
         if config.data_dir.is_dir() {
             let current=core.pending_alerts();
-            if current.alerts!=pending.alerts {private_io::atomic_json(&pending_path,&current)?;pending=current;}
+            if pending.as_ref()!=Some(&current.alerts)&&save(&pending_path,&current,&mut failing) {pending=Some(current.alerts);}
             let current=core.coverage_record();
-            if current!=coverage {private_io::atomic_json(&coverage_path,&current)?;coverage=current;}
+            if coverage.as_ref()!=Some(&current)&&save(&coverage_path,&current,&mut failing) {coverage=Some(current);}
             if changed||clock.monotonic_ms().saturating_sub(flushed)>=30000 {
-                if core.ledger()!=&persisted {core.ledger().validate().map_err(|_|io::ErrorKind::InvalidData)?;private_io::atomic_json(&ledger_path,core.ledger())?;persisted=core.ledger().clone();flushed_now=true;
+                if core.ledger()!=&persisted {core.ledger().validate().map_err(|_|io::ErrorKind::InvalidData)?;
+                    if save(&ledger_path,core.ledger(),&mut failing) {persisted=core.ledger().clone();}
+                    flushed_now=true;
                     roll_backup(&config.data_dir,clock.as_ref(),core.ledger(),&mut backed_up);}
                 if !changed {flushed=clock.monotonic_ms();}
             }
@@ -167,10 +182,12 @@ pub fn run_service(
     if flush_on_exit && config.data_dir.is_dir() {
         let outputs=core.tick();
         core.ledger().validate().map_err(|_|io::ErrorKind::InvalidData)?;
-        private_io::atomic_json(&ledger_path,core.ledger())?;
+        // Every file gets its try, also when an earlier one failed.
+        let ledger=private_io::atomic_json(&ledger_path,core.ledger());
         roll_backup(&config.data_dir,clock.as_ref(),core.ledger(),&mut backed_up);
-        private_io::atomic_json(&pending_path,&core.pending_alerts())?;
-        private_io::atomic_json(&coverage_path,&core.coverage_record())?;
+        let alerts=private_io::atomic_json(&pending_path,&core.pending_alerts());
+        let record=private_io::atomic_json(&coverage_path,&core.coverage_record());
+        ledger.and(alerts).and(record)?;
         for o in outputs {let _=output(o);}
         let _=output(CollectorOutput::Ledger(core.ledger().clone()));
     }

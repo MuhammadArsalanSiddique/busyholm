@@ -151,6 +151,30 @@ enum QuotaField {
     Other(IgnoredAny),
 }
 
+/// JavaScript cuts a text between the two halves of an emoji and writes the rest as a lone `\ud83c`, which serde_json
+/// refuses. The replacement character takes the place of such a half.
+fn whole_characters(line: &[u8]) -> Vec<u8> {
+    let half = |at: usize, second: &[u8]| {
+        line[at..].starts_with(b"\\u")
+            && line.get(at + 2).is_some_and(|b| b.eq_ignore_ascii_case(&b'd'))
+            && line.get(at + 3).is_some_and(|b| second.contains(&b.to_ascii_lowercase()))
+            && line.len() >= at + 6
+    };
+    let mut out = line.to_vec();
+    let mut i = 0;
+    while i < line.len() {
+        if half(i, b"89ab") && half(i + 6, b"cdef") {
+            i += 12;
+        } else if half(i, b"89abcdef") {
+            out[i + 2..i + 6].copy_from_slice(b"fffd");
+            i += 6;
+        } else {
+            i += if line[i] == b'\\' { 2 } else { 1 };
+        }
+    }
+    out
+}
+
 #[derive(Default)]
 pub struct TranscriptReader {
     pub stats: TranscriptStats,
@@ -172,7 +196,7 @@ impl TranscriptReader {
     }
 
     pub fn on_line(&mut self, line: &[u8], role: &FileRole, env: &Env) -> Vec<PendingEvent> {
-        let rec: Rec = match serde_json::from_slice(line) {
+        let rec: Rec = match serde_json::from_slice(line).or_else(|_| serde_json::from_slice(&whole_characters(line))) {
             Ok(r) => r,
             Err(_) => {
                 self.stats.bad_lines += 1;

@@ -10,7 +10,7 @@ use collector::contracts::{common::Tool, AgentEvent};
 use collector_claude::adapter::{ClaudeAdapter, ClaudeConfig};
 use collector_claude::fsx::Fsx;
 use collector_codex::CodexAdapter;
-use collector_wp06::ProcessSource;
+use collector_wp06::{procscan::classify, ProcessSource};
 use std::{io, path::{Path, PathBuf}, sync::Arc, time::SystemTime};
 
 /// A process start time (ms since the epoch) the way `ps -o lstart` prints it in local time, which is what Claude
@@ -108,6 +108,61 @@ impl Adapter for ClaudeWithProcesses {
     }
 }
 
+/// The Codex adapter plus the process scanner. Codex has no registry of its sessions, so the only evidence is that no
+/// Codex process runs any more: a killed Codex sends no hook, and its alert would stay for ever. Scans only while an
+/// alert is open, and only believes an absence after a Codex process was seen (it may run under another name).
+pub struct CodexWithProcesses {
+    inner: CodexAdapter,
+    source: Option<Box<dyn ProcessSource>>,
+    scanned_at: Option<u64>,
+    seen: bool,
+    missing: u8,
+}
+
+pub fn codex_adapter(inner: CodexAdapter, source: Option<Box<dyn ProcessSource>>) -> CodexWithProcesses {
+    CodexWithProcesses { inner, source, scanned_at: None, seen: false, missing: 0 }
+}
+
+impl CodexWithProcesses {
+    /// True when the Codex that waits for an answer is gone: two scans in a row without any Codex process.
+    fn gone(&mut self, ctx: &AdapterContext) -> bool {
+        let Some(source) = self.source.as_mut() else { return false };
+        if !self.inner.waiting() {
+            // Nothing waits: a Codex seen earlier says nothing about a later one, which may run under a name the
+            // scanner does not know (review: an alert was ended 15 s after a `codex` seen hours before).
+            self.seen = false;
+            self.missing = 0;
+            return false;
+        }
+        let now = ctx.clock.monotonic_ms();
+        if self.scanned_at.is_some_and(|at| now.saturating_sub(at) < SCAN_MS) { return false; }
+        self.scanned_at = Some(now);
+        let Ok(procs) = source.snapshot() else { return false };
+        if procs.iter().any(|p| classify(p).is_some_and(|m| m.tool == Tool::Codex)) {
+            self.seen = true;
+            self.missing = 0;
+        } else if self.seen {
+            self.missing += 1;
+        }
+        self.missing >= 2
+    }
+}
+
+impl Adapter for CodexWithProcesses {
+    fn tool(&self) -> Tool { Tool::Codex }
+    fn set_waker(&mut self, waker: collector::Waker) { self.inner.set_waker(waker); }
+    fn map_hook(&mut self, body: &[u8], ctx: &AdapterContext) -> Result<Vec<AgentEvent>, AdapterError> { self.inner.map_hook(body, ctx) }
+    fn rebuild(&mut self, ctx: &AdapterContext) -> Result<Vec<AgentEvent>, AdapterError> { self.inner.rebuild(ctx) }
+    fn poll(&mut self, ctx: &AdapterContext) -> Result<Vec<AgentEvent>, AdapterError> {
+        let mut events = self.inner.poll(ctx)?;
+        if self.gone(ctx) {
+            self.missing = 0;
+            events.extend(self.inner.all_gone(ctx));
+        }
+        Ok(events)
+    }
+}
+
 /// The OS process list, where Claude Code's registry `procStart` format is verified to match ours: macOS
 /// (`ps -o lstart`, checked by `h5_lstart_matches_ps_for_this_process`). Elsewhere the format is unverified and a
 /// mismatch would end every live session, so no snapshot is supplied and processes count as alive (as before).
@@ -151,7 +206,7 @@ pub fn build_router(ctx: collector::AdapterContext, roots: &Roots) -> AdapterRou
         // A missing sessions folder still gets a provisional connector that maps hooks and attaches the rollout
         // watch when the folder appears, with the same root_id (review r1 M4).
         if let Ok(adapter) = CodexAdapter::watch_or_wait(root) {
-            let _ = router.register(Box::new(adapter));
+            let _ = router.register(Box::new(codex_adapter(adapter, system_process_source())));
         }
     }
     router
@@ -168,5 +223,6 @@ pub fn run(
     let mut config = ServiceConfig::new(data_dir);
     config.seed = seed;
     config.router = Some(router);
+    config.booted_at = collector::booted_at();
     collector::run_service(config, bus, clock, mapper, output)
 }

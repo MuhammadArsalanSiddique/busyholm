@@ -127,3 +127,26 @@ Each finding was reproduced by a failing test first (`collector/tests/fix_a_r1.r
 - M2: the collector writes Ledger v1's optional `day_totals` (wall time with any main session of any tool working).
   A day without an entry yet starts from its largest per-tool time (a ledger written before the field).
 - H4c at the collector boundary (FIX-B follow-up): a `tool_end` answers a keyed alert only with the same request id.
+
+# Several requests at once (2026-12-24)
+
+A `PermissionRequest` hook names the tool, not the call, so with parallel tool calls any result used to close the alert.
+`collector::Waits` (`src/waits.rs`), used by the adapters, counts per agent: a request stays open while a call of its tool
+that can own it is still running. If two calls of one tool run and only one asked, the alert can stay until the other one
+ends or the agent's own state says it goes on. A late alert is better than an agent that waits unseen.
+
+A call that never gets a result holds the alert too (review of pro-busyholm-2, finding 5): a refused Bash call sends no
+result hook, and a call blocked by a deny rule or another `PreToolUse` hook never runs, so its request stays open and
+later, unrelated tool results go on as activity. For Claude Code the transcript's error result ends the call, and the
+registry's waiting to busy heals it as well (with a transcript both heal, also for a subagent); only when neither is
+there does the alert stay until the turn ends. No redesign: the alert errs on the side of telling you.
+
+# Known limits
+
+- Codex: calls of one step are assumed to start within 2 s of each other (`WENT_ON_MS`). A call that starts more
+  than 2 s after a request and then ends can close an alert whose own call still waits; the other side is that a
+  refusal answered within 2 s keeps `needs_you` until a later call ends (review of pro-busyholm-2, finding 8).
+- The open-request counting of `Waits` is in memory only: after an app restart, answering one of two open
+  requests shows the agent as working although the other still waits (review of pro-busyholm-2, restart note).
+- One session open in two terminals: a prompt typed in the other terminal still closes the alert (review of
+  pro-busyholm-2, two-terminal note).

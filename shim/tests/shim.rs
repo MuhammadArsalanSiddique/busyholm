@@ -387,6 +387,25 @@ fn event_conditional_fields_and_free_text_never_pass() {
     assert!(v.get("host").is_none() && v.get("timestamp").is_none());
 }
 
+/// Claude Code is JavaScript: a text cut in the middle of an emoji becomes half a character, which JSON.stringify
+/// writes as a lone `\\ud83c`. That, or a deeply nested tool input, is no reason to lose the request.
+#[test]
+fn text_that_is_not_read_cannot_stop_a_request() {
+    use busyholm_shim::allowlist::{filter_hook, filter_statusline};
+    let deep = format!("{}1{}", "[".repeat(300), "]".repeat(300));
+    for input in [r#"{"command":"party \ud83c"}"#, deep.as_str()] {
+        let body = format!(r#"{{"session_id":"s","tool_input":{input},"hook_event_name":"PermissionRequest","tool_name":"Bash"}}"#);
+        let out = filter_hook(body.as_bytes()).unwrap_or_else(|| panic!("nothing sent for {input}"));
+        assert_eq!(out, br#"{"hook_event_name":"PermissionRequest","session_id":"s","tool_name":"Bash"}"#);
+        let line = format!(r#"{{"session_id":"s","session_name":{input},"rate_limits":{{"five_hour":{{"used_percentage":5,"resets_at":9}}}}}}"#);
+        assert!(filter_statusline(line.as_bytes()).is_some(), "no limits sent for {input}");
+    }
+    // A field that is read but cannot be decoded is left out, the rest goes.
+    let body = br#"{"hook_event_name":"PostToolUseFailure","session_id":"s","error":"cut \ud83c"}"#;
+    assert_eq!(filter_hook(body).unwrap(), br#"{"hook_event_name":"PostToolUseFailure","session_id":"s"}"#);
+    assert!(filter_hook(br#"{"hook_event_name":"Stop","session_id":"s","x":}"#).is_none(), "broken JSON is still refused");
+}
+
 #[test]
 fn huge_hook_bodies_are_filtered_not_forwarded() {
     let r = start_receiver(Mode::Ok204);

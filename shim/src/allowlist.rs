@@ -9,7 +9,8 @@
 //! The field list follows `collector-claude/SHIM_ALLOWLIST.md` (Claude) and the fields the
 //! Codex adapter reads (`collector-codex/src/decode.rs`: `timestamp`, `host`, `turn_id`).
 
-use serde_json::{Map, Number, Value};
+use serde_json::{value::RawValue, Map, Number, Value};
+use std::collections::HashMap;
 
 /// Largest accepted id or name.
 const MAX_ID: usize = 256;
@@ -77,10 +78,36 @@ fn put(out: &mut Map<String, Value>, key: &str, value: &str) {
     out.insert(key.to_string(), Value::String(value.to_string()));
 }
 
+/// The top-level fields this file reads.
+const FIELDS: [&str; 16] = [
+    "hook_event_name",
+    "session_id",
+    "agent_id",
+    "prompt_id",
+    "turn_id",
+    "tool_use_id",
+    "request_id",
+    "tool_name",
+    "host",
+    "timestamp",
+    "source",
+    "reason",
+    "notification_type",
+    "error",
+    "is_interrupt",
+    "rate_limits",
+];
+
+/// Decodes only [`FIELDS`] and steps over everything else. Half of an emoji in a text that was cut (a lone `\ud83c`)
+/// or a deeply nested tool input therefore cannot stop the request it came with.
+fn fields(input: &[u8]) -> Option<Map<String, Value>> {
+    let doc: HashMap<String, &RawValue> = serde_json::from_slice(input).ok()?;
+    Some(FIELDS.iter().filter_map(|k| Some((k.to_string(), serde_json::from_str(doc.get(*k)?.get()).ok()?))).collect())
+}
+
 /// Filter one hook body. `None` means "send nothing" (not an object, no usable event name).
 pub fn filter_hook(input: &[u8]) -> Option<Vec<u8>> {
-    let doc: Value = serde_json::from_slice(input).ok()?;
-    let obj = doc.as_object()?;
+    let obj = &fields(input)?;
     let event = str_of(obj, "hook_event_name").filter(|s| event_name_ok(s))?;
     let mut out = Map::new();
     put(&mut out, "hook_event_name", event);
@@ -156,8 +183,7 @@ fn number_in(v: Option<&Value>, lo: f64, hi: f64) -> Option<Number> {
 /// (`used_percentage` and `resets_at` only). `None` when there is no complete window:
 /// a missing window must never become a 0% sample, and there is nothing else to send.
 pub fn filter_statusline(input: &[u8]) -> Option<Vec<u8>> {
-    let doc: Value = serde_json::from_slice(input).ok()?;
-    let obj = doc.as_object()?;
+    let obj = &fields(input)?;
     let session = str_of(obj, "session_id").filter(|s| id_ok(s))?;
     let limits = obj.get("rate_limits")?.as_object()?;
     let mut windows = Map::new();

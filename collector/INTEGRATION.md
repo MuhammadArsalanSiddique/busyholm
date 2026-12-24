@@ -129,8 +129,10 @@ Checked by reading all of it and by tests (`receiver_privacy.rs`, `receiver_hard
    for a crash leftover), filtered to the pids this root's registry names. A registered session whose process is gone
    ends (`session_end`, reason `process_gone`), which also closes its pending alert. A failed snapshot is no evidence.
    The registry's `procStart` must byte-equal our `ps -o lstart` formatting (`sidecar::lstart`, checked against `ps`
-   on macOS); on Linux and Windows that format is unverified and a mismatch would end every live session, so there no
-   snapshot is supplied and processes count as alive, as before. Still open: Codex has no session to process link (a
+   on macOS). The pid and that start are read together, so a reused number does not keep a crashed session; a shift
+   shaped like a time-zone change is still the same process, and when the date is written in another language only the
+   time of day is compared. On Linux and Windows that format is unverified and a
+   mismatch would end every live session, so there no snapshot is supplied and processes count as alive, as before. Still open: Codex has no session to process link (a
    killed Codex keeps its alert until answered or ended by the user); a session killed while Busyholm was not running
    is a startup "crash leftover" in collector-claude's registry tracker, which emits nothing for it, so its restored
    alert stays (collector-claude should end it); the scanner costs about 0.15% of one core when it runs every 5 s (section 7); it is skipped while no Claude

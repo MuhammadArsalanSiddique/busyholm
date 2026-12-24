@@ -1,4 +1,4 @@
-use collector::{AdapterContext, AdapterError};
+use collector::{AdapterContext, AdapterError, Call, Waits};
 use collector::contracts::{AgentEvent, Validate, agent_event::{EventDetail, EventKind, EventLimit,
     EventSource, EventUsage, EndReason, StopReason}, common::{Activity, Confidence, Host,
     LimitWindow, Tool, Version, Window}};
@@ -210,7 +210,15 @@ pub(crate) fn base(session: &Session, kind: EventKind, source: EventSource, ctx:
         host: session.host, kind, source, confidence: Confidence::Exact, t: ctx.now_ms(), et,
         detail: None, usage: None, limit: None, tokens_delta: None }
 }
+fn request_id(session: &Session, id: &str, ctx: &AdapterContext) -> String {
+    ctx.instance(Tool::Codex, &format!("request:{}:{id}",session.session_id))
+}
 fn detail() -> EventDetail { EventDetail { activity: None, error_class: None, notification: None, stop_reason: None, end_reason: None } }
+/// The process of a thread is gone.
+pub(crate) fn gone(session: &Session, ctx: &AdapterContext) -> AgentEvent {
+    let mut event = base(session, EventKind::SessionEnd, EventSource::Process, ctx, None);
+    event.detail = Some(EventDetail { end_reason: Some(EndReason::ProcessGone), ..detail() }); event
+}
 fn stopped(event: &mut AgentEvent, reason: StopReason) {
     event.detail = Some(EventDetail { stop_reason: Some(reason), ..detail() });
 }
@@ -281,7 +289,8 @@ fn map_record(stream: &mut RolloutStream, bytes: &[u8], ctx: &AdapterContext, ro
                         _ => return Some(Vec::new()),
                     };
                     let mut event = base(&session, EventKind::ToolEnd, EventSource::Log, ctx, et);
-                    active(&mut event, activity); event
+                    active(&mut event, activity);
+                    event.request_id = usable_id(item.id).map(|id| request_id(&session, id, ctx)); event
                 },
                 // These do not prove retries exhausted or a failed turn.
                 MessageKind::Error | MessageKind::StreamError | MessageKind::Warning | MessageKind::Settings => return Some(Vec::new()),
@@ -352,6 +361,8 @@ enum ItemKind {
 #[derive(Deserialize)]
 struct Item<'a> {
     #[serde(rename = "type")] kind: ItemKind,
+    /// The id of the call, the same as `tool_use_id` in its hooks.
+    #[serde(default, borrow)] id: Option<&'a str>,
     #[serde(default, borrow)] tool: Option<&'a str>,
 }
 
@@ -381,31 +392,30 @@ struct Hook<'a> {
 enum RawEndReason { Clear, Resume, Logout, Exit, #[serde(other)] Other }
 
 pub(crate) fn hook(bytes: &[u8], ctx: &AdapterContext, root: &str,
-    known: &std::collections::BTreeMap<String, Session>, diag: &mut Diagnostics) -> Result<Vec<AgentEvent>, AdapterError> {
+    known: &std::collections::BTreeMap<String, Session>, waits: &mut Waits, diag: &mut Diagnostics) -> Result<Vec<AgentEvent>, AdapterError> {
     if bytes.len() > 262_144 { return Err(AdapterError::InvalidPayload); }
     let hook: Hook<'_> = serde_json::from_slice(bytes).map_err(|_| AdapterError::InvalidPayload)?;
     if matches!(hook.hook_event_name, HookKind::Unknown) {
         diag.unknown_hooks = diag.unknown_hooks.saturating_add(1); return Ok(Vec::new());
     }
     let raw = usable_id(hook.session_id).ok_or(AdapterError::InvalidPayload)?;
-    let parent = ctx.instance(Tool::Codex, raw);
-    let cached = known.get(&parent);
-    let host = hook.host.map(Host::from).or_else(|| cached.map(|s| s.host)).unwrap_or(Host::Cli);
-    let account_id = usable_id(hook.account_id).map(|id| ctx.instance(Tool::Codex, &format!("account:{id}")))
-        .or_else(|| cached.and_then(|s| s.account_id.clone()));
+    let main = ctx.instance(Tool::Codex, raw);
+    // Every hook inside a subagent has the main thread's session_id and the subagent's own agent_id
+    // (codex-rs/core/src/hook_runtime.rs, `subagent_hook_context`).
+    let agent = usable_id(hook.agent_id).map(|id| ctx.instance(Tool::Codex, id)).filter(|id| id != &main);
     let child = matches!(hook.hook_event_name, HookKind::SubagentStart | HookKind::SubagentStop);
-    let session = if child {
-        let Some(id) = usable_id(hook.agent_id) else { return Ok(Vec::new()); };
-        let instance = ctx.instance(Tool::Codex, id);
-        if instance == parent { return Ok(Vec::new()); }
-        Session { instance, parent: Some(parent.clone()), host, root_id: root.into(), account_id, session_id: parent }
-    } else {
-        // A session the rollout already described keeps its parent and session id, so hook and
-        // log events (and their turn ids) agree.
-        let session_id = cached.map_or_else(|| parent.clone(), |s| s.session_id.clone());
-        Session { instance: parent.clone(), parent: cached.and_then(|s| s.parent.clone()), host,
-            root_id: root.into(), account_id, session_id }
-    };
+    if child && agent.is_none() { return Ok(Vec::new()); }
+    let parent = agent.as_ref().map(|_| main.clone());
+    let instance = agent.unwrap_or_else(|| main.clone());
+    let cached = known.get(&instance);
+    let described = cached.or_else(|| known.get(&main));
+    let host = hook.host.map(Host::from).or_else(|| described.map(|s| s.host)).unwrap_or(Host::Cli);
+    let account_id = usable_id(hook.account_id).map(|id| ctx.instance(Tool::Codex, &format!("account:{id}")))
+        .or_else(|| described.and_then(|s| s.account_id.clone()));
+    // A thread the rollout already described keeps its parent and session id, so hook and log events (and their
+    // turn ids) agree.
+    let session = Session { parent: cached.map_or(parent, |s| s.parent.clone()),
+        session_id: cached.map_or(main, |s| s.session_id.clone()), instance, host, root_id: root.into(), account_id };
     let kind = match hook.hook_event_name {
         HookKind::SessionStart | HookKind::SubagentStart => EventKind::SessionStart,
         HookKind::SessionEnd | HookKind::SubagentStop => EventKind::SessionEnd,
@@ -419,9 +429,9 @@ pub(crate) fn hook(bytes: &[u8], ctx: &AdapterContext, root: &str,
     };
     let mut event = base(&session, kind, EventSource::Hook, ctx, source_time(hook.timestamp));
     event.turn_id = usable_id(hook.turn_id).map(|id| ctx.instance(Tool::Codex, &format!("turn:{}:{id}",session.session_id)));
+    let call_id = usable_id(hook.request_id.or(hook.tool_use_id).or(hook.call_id)).map(|id| request_id(&session, id, ctx));
     if matches!(kind, EventKind::NeedsPermission | EventKind::ToolEnd) {
-        event.request_id = usable_id(hook.request_id.or(hook.tool_use_id).or(hook.call_id))
-            .map(|id| ctx.instance(Tool::Codex, &format!("request:{}:{id}",session.session_id)));
+        event.request_id = call_id.clone();
     }
     match hook.hook_event_name {
         HookKind::Stop => stopped(&mut event, StopReason::EndTurn),
@@ -435,6 +445,7 @@ pub(crate) fn hook(bytes: &[u8], ctx: &AdapterContext, root: &str,
         },
         _ => {},
     }
+    waits.observe(&mut event, hook.tool_name.map(|name| Call { name: Some(name), id: call_id }), ctx.clock.monotonic_ms());
     validated(vec![event])
 }
 

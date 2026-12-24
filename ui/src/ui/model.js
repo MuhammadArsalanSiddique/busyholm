@@ -85,11 +85,29 @@ export function agentsOf(snapshot) {
   return snapshot && Array.isArray(snapshot.agents) ? snapshot.agents : [];
 }
 
-/** Main agents (not subagent helpers), needs-you first, then the longest waiting. */
-export function sortAgents(agents) {
+/**
+ * Main agents (not subagent helpers). A helper, also a helper of a helper, asks in the terminal of its main
+ * agent, so a main agent with a waiting helper waits too, with the longest wait of them. A waiting helper
+ * whose main agent is not listed stands for itself.
+ */
+function mainAgents(agents) {
+  const byId = new Map(agents.map((a) => [a.id, a]));
+  const mainOf = (a) => {
+    for (let up = a, i = 0; up && i < 64; up = byId.get(up.parent), i += 1) if (!up.parent) return up.id;
+    return null;
+  };
+  const main = new Map(agents.map((a) => [a.id, mainOf(a)]));
   return agents
-    .filter((a) => !a.parent)
-    .slice()
+    .filter((a) => !a.parent || (a.state === "needs_you" && main.get(a.id) === null))
+    .map((a) => {
+      const waits = agents.filter((x) => x === a || main.get(x.id) === a.id).filter((x) => x.state === "needs_you").sort((x, y) => x.since - y.since)[0];
+      return waits ? { ...a, state: waits.state, reason: waits.reason, since: waits.since, confidence: waits.confidence } : a;
+    });
+}
+
+/** Main agents, needs-you first, then the longest waiting. */
+export function sortAgents(agents) {
+  return mainAgents(agents)
     .sort((a, b) => {
       const r = (STATE_RANK[a.state] ?? 9) - (STATE_RANK[b.state] ?? 9);
       if (r) return r;
@@ -228,11 +246,12 @@ export function needsYouCount(snapshot) {
 
 /** Header summary: "3 residents at work" style counts. */
 export function summary(snapshot) {
-  const main = agentsOf(snapshot).filter((a) => !a.parent);
+  const main = mainAgents(agentsOf(snapshot));
   const by = (s) => main.filter((a) => a.state === s).length;
   return {
     total: main.length,
-    needsYou: by("needs_you"),
+    // Every waiting agent, helpers too: the number the tray shows.
+    needsYou: needsYouCount(snapshot),
     working: by("working") + by("starting"),
     yourTurn: by("your_turn"),
     errors: by("error"),

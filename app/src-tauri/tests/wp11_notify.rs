@@ -667,6 +667,20 @@ fn i2_snapshot_opened_episode_uses_the_agents_ordinal_when_two_share_a_tool() {
     assert_eq!(out[0].agent, id(2));
 }
 
+/// A subagent asks in the terminal of its main agent, so its notice carries that name. The popover lists main agents
+/// only: a number of its own would name a row that is not there.
+#[test]
+fn i4_a_subagent_is_named_after_its_main_agent() {
+    let mut helper = asking(2, "claude", 2, Some(1));
+    helper["parent"] = json!(id(1));
+    let mut nf = Notifier::new();
+    let v = nf.on_snapshot(&snap(T0, vec![working(1, "claude", 1), helper.clone()]), 0, &ON);
+    assert_eq!(v[0].title, "Claude Code needs you", "one Claude runs, so no number");
+    let mut nf = Notifier::new();
+    let v = nf.on_snapshot(&snap(T0, vec![working(1, "claude", 1), helper, working(3, "claude", 3)]), 0, &ON);
+    assert_eq!(v[0].title, "Claude Code 1 needs you");
+}
+
 #[test]
 fn i3_moment_for_an_unknown_agent_uses_the_plain_tool_name_and_every_tool_has_its_display_name() {
     let expect = [

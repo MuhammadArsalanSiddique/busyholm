@@ -10,6 +10,35 @@ test('needs-you sorts first, longest waiting first, then error, your turn, worki
   assert.deepEqual(s.map((a) => a.id), ['4', '2', '3', '5', '1']);
 });
 
+test('a helper that waits is seen: its main agent waits, and the count is the tray count', () => {
+  const agents = [
+    A({ id: '1', ordinal: 1, state: 'working', since: 5 }),
+    A({ id: '2', ordinal: 2, state: 'needs_you', reason: 'permission', since: 60, parent: '1' }),
+    A({ id: '3', ordinal: 3, state: 'working' }),
+  ];
+  const [first, second] = M.sortAgents(agents);
+  assert.deepEqual([first.id, first.ordinal, first.state, first.reason, first.since], ['1', 1, 'needs_you', 'permission', 60]);
+  assert.deepEqual([second.id, second.state], ['3', 'working']);
+  const sum = M.summary({ agents });
+  assert.deepEqual([sum.total, sum.needsYou, sum.working], [2, M.needsYouCount({ agents }), 1]);
+  assert.equal(sum.needsYou, 1);
+  assert.equal(agents[0].state, 'working', 'the snapshot itself stays as it is');
+});
+
+test('the longest wait of a main agent and its helpers is the one shown', () => {
+  const main = A({ id: '1', state: 'needs_you', reason: 'question', since: 90 });
+  const helper = A({ id: '2', state: 'needs_you', reason: 'permission', since: 40, confidence: 'inferred', parent: '1' });
+  const [row] = M.sortAgents([main, helper]);
+  assert.deepEqual([row.reason, row.since, row.confidence], ['permission', 40, 'inferred']);
+  assert.equal(M.summary({ agents: [main, helper] }).needsYou, 2);
+});
+
+test('a waiting helper whose main agent is not listed has its own row', () => {
+  const agents = [A({ id: '2', state: 'needs_you', reason: 'question', parent: '1' }), A({ id: '3', state: 'working', parent: '1' })];
+  assert.deepEqual(M.sortAgents(agents).map((a) => a.id), ['2']);
+  assert.equal(M.summary({ agents }).total, 1);
+});
+
 test('project names only with the opt-in', () => {
   const a = A({ project_label: 'secret-project', ordinal: 2 });
   const off = M.agentNames(a, { privacy: { project_names: false } }, { claude: 2 });
@@ -72,4 +101,12 @@ test('island progress: current build, tier, and what today added', () => {
   assert.equal(p.building.detail, 'Stage 2 of 3');
   assert.equal(p.tier, 'Hamlet');
   assert.equal(M.todayText(p.today), 'Today +6 planks');
+});
+
+test('a main agent waits when a helper of its helper waits', () => {
+  const agent = (id, parent, state, since) => ({ id, parent, state, since, tool: 'claude', ordinal: 1, reason: state === 'needs_you' ? 'permission' : null, confidence: 'exact' });
+  const agents = [agent('m', null, 'working', 1), agent('h', 'm', 'working', 2), agent('g', 'h', 'needs_you', 3)];
+  assert.deepEqual(M.sortAgents(agents).map((a) => [a.id, a.state, a.since]), [['m', 'needs_you', 3]]);
+  // The main agent is not listed: the one that waits stands for itself.
+  assert.deepEqual(M.sortAgents(agents.slice(1)).map((a) => a.id), ['g']);
 });

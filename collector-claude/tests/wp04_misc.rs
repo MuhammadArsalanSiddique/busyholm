@@ -6,7 +6,7 @@ use busyholm_contracts::agent_event::EventKind;
 use busyholm_contracts::common::Host;
 use collector_claude::dedup::Dedup;
 use collector_claude::hooks::map_hook;
-use collector_claude::process::{match_claude_process, ProcInfo, ProcessTracker};
+use collector_claude::process::{match_claude_process, same_process_start, ProcInfo, ProcessTracker};
 use collector_claude::registry::{parse_registry_entry, registry_file_pid, RegStatus, RegistryTracker, WaitKind};
 use collector_claude::statusline::map_statusline;
 use collector_claude::transcript::{FileRole, TranscriptReader, STALE_MS};
@@ -286,6 +286,17 @@ fn log_records_never_raise_needs_you_alerts() {
     assert!(ev.iter().all(|e| !matches!(e.kind, EventKind::NeedsPermission | EventKind::NeedsAnswer)));
 }
 
+/// JavaScript cuts a text between the two halves of an emoji and writes the rest as a lone `\\ud83c`.
+#[test]
+fn a_record_with_half_a_character_is_read() {
+    let line = |text: &str| format!(r#"{{"type":"assistant","sessionId":"s-1","timestamp":"2026-10-12T12:00:00.000Z","message":{{"id":"m","role":"assistant","content":[{{"type":"text","text":"{text}"}}],"stop_reason":"end_turn"}}}}"#);
+    for text in [r"party \ud83c", r"\uDF89 party", r"\ud83c\ud83c\udf89", r"C:\\ud83c \ud83c\n"] {
+        let mut r = TranscriptReader::new();
+        let ev = with_env(NOW, |env| r.on_line(line(text).as_bytes(), &FileRole::Main, env));
+        assert_eq!(summs(&ev), vec!["turn_end/log/exact;stop=end_turn"], "{text}");
+    }
+}
+
 #[test]
 fn garbage_lines_are_counted_not_fatal() {
     let mut r = TranscriptReader::new();
@@ -326,6 +337,22 @@ fn log_turn_end(prompt: Option<&str>, now: u64) -> busyholm_contracts::AgentEven
         }
     });
     last.expect("turn_end from the log")
+}
+
+/// The transcript line is from one second after the stop. Written before the request that went on after a blocked
+/// stop, it is a late copy of that stop. Written after the request, it is the real end.
+#[test]
+fn a_late_transcript_copy_of_a_blocked_stop_is_known_by_its_time() {
+    let start = NOW - 100_000; // the line in the transcript is from one second after this
+    for (asked_at, real) in [(8_000, false), (500, true)] {
+        let mut d = Dedup::new();
+        for (e, at) in [
+            (hook("UserPromptSubmit", json!({}), start), 0),
+            (hook("Stop", json!({}), start + 100), 100),
+            (hook("PermissionRequest", json!({"tool_name":"Bash"}), start + asked_at), asked_at),
+        ] { assert!(d.admit_at(&e[0], at)); }
+        assert_eq!(d.admit_at(&log_turn_end(None, start + 30_000), 30_000), real, "asked at {asked_at}");
+    }
 }
 
 #[test]
@@ -370,7 +397,7 @@ fn late_notification_for_an_answered_request_is_ignored() {
     let mut d = Dedup::new();
     let pr = hook("PermissionRequest", json!({"tool_name":"Bash","tool_use_id":"tu-1"}), NOW).remove(0);
     assert!(d.admit(&pr));
-    let post = hook("PostToolUse", json!({"tool_name":"Bash","tool_use_id":"tu-1"}), NOW + 1_000).remove(0);
+    let post = hook("PostToolUse", json!({"tool_name":"Bash","tool_use_id":"tu-1"}), NOW + 5_500).remove(0);
     assert!(d.admit(&post));
     let late = hook("Notification", json!({"notification_type":"permission_prompt"}), NOW + 6_000).remove(0);
     assert!(!d.admit(&late), "answered before the notification arrived");
@@ -472,6 +499,27 @@ fn process_matcher_table() {
     }
     for p in no {
         assert_eq!(match_claude_process(p), None, "{p}");
+    }
+}
+
+#[test]
+fn process_start_strings_know_a_timezone_shift_from_a_reused_pid() {
+    let start = "Mon Oct 12 11:50:00 2026";
+    assert!(same_process_start(start, start));
+    assert!(same_process_start(start, "Mon Oct 12 12:50:00 2026"), "the shape of a one-hour time-zone shift");
+    assert!(same_process_start(start, "Mon Oct 12 11:20:00 2026"), "a thirty-minute zone offset");
+    assert!(!same_process_start(start, "Mon Oct 12 12:50:01 2026"), "a reused process almost never keeps the second");
+    assert!(!same_process_start(start, "b"));
+    assert!(!same_process_start("a", "b"));
+}
+
+/// `ps` prints the date in the language of the user. The time of day is the same everywhere.
+#[test]
+fn process_start_strings_of_another_language_are_the_same_start() {
+    let start = "Mon Oct 12 11:50:07 2026";
+    for other in ["Mon 12 Oct 11:50:07 2026", "Mo. 12 Okt. 11:50:07 2026", "月 10/12 11:50:07 2026", "Mon 12 Oct 13:20:07 2026"] {
+        assert!(same_process_start(other, start), "{other}");
+        assert!(!same_process_start(other, "Mon Oct 12 11:50:08 2026"), "{other}: another second is another process");
     }
 }
 
