@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { join, extname, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
+import { findChromiumExecutable } from '../../tools/lib/playwright.mjs';
 import { loadPlaywright, axeSource } from '../tools/deps.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -37,8 +38,16 @@ export async function start() {
     }
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  const { chromium } = await loadPlaywright();
-  const browser = await chromium.launch({ channel: 'chrome', headless: true });
+  let browser;
+  try {
+    const { chromium } = await loadPlaywright();
+    // Without a path, Playwright looks for an installed Chrome in the usual place of the system.
+    const executablePath = findChromiumExecutable();
+    browser = await chromium.launch({ ...(executablePath ? { executablePath } : { channel: 'chrome' }), headless: true });
+  } catch (error) {
+    server.close();
+    throw error;
+  }
   const base = `http://127.0.0.1:${server.address().port}/`;
   return {
     base,
