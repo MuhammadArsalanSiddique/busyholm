@@ -292,7 +292,11 @@ impl Collector {
             if e.kind==E::TurnStart {i.registry_busy=true;}
             if matches!(e.kind,E::TurnEnd|E::TurnInterrupted|E::SessionEnd) {i.registry_busy=false;}
         }
-        if rank(&e)<i.authority.0&&mono.saturating_sub(i.authority.1)<FRESH&&e.kind!=E::SessionEnd {
+        // No hook says that an alert was answered (one comes when the allowed command ends) or that its turn was
+        // stopped. The registry says it once, so an answer that is newer than the alert counts right away.
+        let closes_alert=i.view.state==S::NeedsYou&&e.source==EventSource::Registry
+            &&matches!(e.kind,E::Answered|E::TurnInterrupted)&&e.et.is_some_and(|at|at>i.alert_at);
+        if rank(&e)<i.authority.0&&mono.saturating_sub(i.authority.1)<FRESH&&e.kind!=E::SessionEnd&&!closes_alert {
             self.rejected+=1;return Ok(self.emit(moments));
         }
         if !matches!(e.source,EventSource::Process) {i.last_activity=mono;}
