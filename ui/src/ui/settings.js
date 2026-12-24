@@ -560,7 +560,7 @@ async function startDisconnectAll() {
       ];
   openDialog({
     title: "Disconnect all hooks?",
-    body,
+    body: [...body, ...(preview.notes || []).map((t) => h("p.file-note", { text: t }))],
     okLabel: "Disconnect all",
     okClass: "btn danger solid",
     noop,
