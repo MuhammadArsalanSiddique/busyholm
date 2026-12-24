@@ -81,9 +81,10 @@ test("verifyBundle fails loudly when the shim is missing and passes when present
 });
 
 test("releaseCargoEnv keeps build outputs local without changing the caller's target directory", () => {
-  const env = { CARGO_TARGET_DIR: "/tmp/shared", CARGO_HOME: "/tmp/cargo" };
+  const env = { CARGO_TARGET_DIR: "/tmp/shared", CARGO_BUILD_TARGET_DIR: "/tmp/other", CARGO_HOME: "/tmp/cargo" };
   const release = releaseCargoEnv({ env });
   assert.equal(release.CARGO_TARGET_DIR, undefined);
+  assert.equal(release.CARGO_BUILD_TARGET_DIR, undefined);
   assert.equal(release.CARGO_HOME, env.CARGO_HOME);
   assert.equal(env.CARGO_TARGET_DIR, "/tmp/shared");
 });
