@@ -80,6 +80,15 @@ test("verifyBundle fails loudly when the shim is missing and passes when present
   assert.doesNotThrow(() => verifyBundle(dir, { os: "linux" }));
 });
 
+test("releaseCargoEnv keeps build outputs local without changing the caller's target directory", () => {
+  const env = { CARGO_TARGET_DIR: "/tmp/shared", CARGO_BUILD_TARGET_DIR: "/tmp/other", CARGO_HOME: "/tmp/cargo" };
+  const release = releaseCargoEnv({ env });
+  assert.equal(release.CARGO_TARGET_DIR, undefined);
+  assert.equal(release.CARGO_BUILD_TARGET_DIR, undefined);
+  assert.equal(release.CARGO_HOME, env.CARGO_HOME);
+  assert.equal(env.CARGO_TARGET_DIR, "/tmp/shared");
+});
+
 test("releaseCargoEnv remaps home to ~ and repoRoot to busyholm in CARGO_ENCODED_RUSTFLAGS", () => {
   const flags = releaseRemapFlags({ homeDir: "/Users/alice", repoRoot: "/Users/alice/work/busyholm" });
   const homeIdx = flags.indexOf("--remap-path-prefix=/Users/alice=~");
