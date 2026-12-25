@@ -45,8 +45,13 @@ pub struct HookMapped {
 }
 
 /// A string field, only if it is a string of sane length.
-fn text<'a>(obj: &'a serde_json::Map<String, Value>, key: &str) -> Option<&'a str> {
+pub(crate) fn text<'a>(obj: &'a serde_json::Map<String, Value>, key: &str) -> Option<&'a str> {
     obj.get(key).and_then(Value::as_str).filter(|s| !s.is_empty() && s.len() <= MAX_ID_LEN)
+}
+
+/// The raw id of the tool call or request a hook is about.
+pub(crate) fn request_of(obj: &serde_json::Map<String, Value>) -> Option<&str> {
+    text(obj, "request_id").or_else(|| text(obj, "tool_use_id"))
 }
 
 pub fn map_hook(body: &[u8], env: &Env) -> Result<HookMapped, MapError> {
@@ -79,7 +84,7 @@ pub fn map_hook(body: &[u8], env: &Env) -> Result<HookMapped, MapError> {
     let host = env.host(&session);
     let account = (env.account_of)(&session);
     let turn = text(obj, "turn_id").or_else(|| text(obj, "prompt_id")).map(|t| env.scoped("turn", t));
-    let request = text(obj, "request_id").or_else(|| text(obj, "tool_use_id")).map(|r| env.scoped("req", r));
+    let request = request_of(obj).map(|r| env.scoped("req", r));
     let tool = text(obj, "tool_name");
 
     let make = |kind: EventKind, confidence: Confidence| {

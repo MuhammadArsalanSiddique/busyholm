@@ -15,9 +15,12 @@ use crate::PendingEvent;
 /// A copy of a completed turn or an error from another source this soon is a duplicate
 /// when the turn id cannot tell the two apart.
 const UNKEYED_WINDOW_MS: u64 = 10_000;
-/// A Claude `permission_prompt` notification arrives about 6 s after the request; one this
-/// soon after an answered request is that request's late copy.
-const LATE_NOTIFICATION_MS: u64 = 10_000;
+/// How late a hook can come in.
+const HOOK_DELAY_MS: u64 = 5_000;
+/// A Claude `permission_prompt` notification comes after about 6 s, and not at all when the request was answered
+/// before (code.claude.com/docs/en/hooks). So only one that crosses with the answer is a late copy; any other is a
+/// request that has no hook of its own, such as a sandboxed command's network access.
+const LATE_NOTIFICATION_MS: u64 = 2_000;
 const SEEN_TURNS: usize = 32;
 const SEEN_REQUESTS: usize = 32;
 const MAX_INSTANCES: usize = 4096;
@@ -53,6 +56,8 @@ struct Inst {
     seen_end_turns: VecDeque<String>,
     last_end: Option<(Option<String>, EventSource, u64, u64)>,
     last_terminal: Option<(EventKind, EventSource, u64, u64)>,
+    /// When a hook asked after the end of this turn: the stop was blocked, and the next Stop hook is the real one.
+    reopened: Option<u64>,
     reqs: Vec<Req>,
     answered_requests: VecDeque<String>,
 }
@@ -140,6 +145,7 @@ impl Dedup {
                     _ => !st.open_turn,
                 };
                 if new_turn {
+                    st.reopened = None;
                     st.turn_generation = st.turn_generation.wrapping_add(1);
                     st.current_turn = ev.turn_id.clone();
                 } else if st.current_turn.is_none() {
@@ -151,6 +157,21 @@ impl Dedup {
             }
             EventKind::TurnEnd => {
                 let id = ev.turn_id.clone();
+                // Only a hook: the transcript can still bring a late copy of the blocked stop.
+                if ev.source == EventSource::Hook && st.reopened.take().is_some() {
+                    st.seen_end_turns.retain(|seen| Some(seen) != id.as_ref());
+                }
+                // Without a turn id only its own time tells such a copy from the real end. A hook can come in a moment
+                // after what it tells about, so a time shortly before the request proves nothing.
+                let after_request = match (st.reopened, ev.et) {
+                    (Some(at), Some(et)) if ev.source == EventSource::Log && et >= at => Some(true),
+                    (Some(at), Some(et)) if ev.source == EventSource::Log && et + HOOK_DELAY_MS < at => Some(false),
+                    _ => None,
+                };
+                if after_request == Some(false) {
+                    self.stats.turn_dupes += 1;
+                    return false;
+                }
                 // The Stop hook after the transcript's copy of the same turn still goes out: the collector may
                 // have refused that copy (a hook spoke moments before), and its own completion dedup keeps a
                 // turn it already counted from counting twice.
@@ -165,7 +186,7 @@ impl Dedup {
                 }
                 if let Some((last_id, last_src, last_t, generation)) = &st.last_end {
                     let unkeyed = last_id.is_none() || id.is_none();
-                    if *generation == st.turn_generation && unkeyed && *last_src != ev.source
+                    if *generation == st.turn_generation && unkeyed && *last_src != ev.source && after_request.is_none()
                         && now.abs_diff(*last_t) <= UNKEYED_WINDOW_MS && !hook_after_log {
                         self.stats.turn_dupes += 1;
                         return false;
@@ -233,6 +254,9 @@ impl Dedup {
                         *r = Req { kind, id: ev.request_id.clone(), answered_at: None, inferred };
                     }
                     None => st.reqs.push(Req { kind, id: ev.request_id.clone(), answered_at: None, inferred }),
+                }
+                if ev.source == EventSource::Hook && st.last_end.as_ref().is_some_and(|end| end.3 == st.turn_generation) {
+                    st.reopened = Some(now);
                 }
                 st.open_turn = true;
             }

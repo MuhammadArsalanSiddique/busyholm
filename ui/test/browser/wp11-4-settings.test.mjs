@@ -4,7 +4,7 @@
 // back to the last accepted values; a reload shows what was saved.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { start, DEFAULT_SETTINGS, CONNECT } from '../harness.mjs';
+import { start, axe, DEFAULT_SETTINGS, CONNECT } from '../harness.mjs';
 import { validate } from '../../../contracts/ts/src/validate.ts';
 
 let h;
@@ -76,10 +76,17 @@ test('the form shows every stored value', async () => {
   await p.ctx.close();
 });
 
+// Every switch that can be used, in page order. The Sound switches are shown but disabled, since nothing plays a sound yet.
+const USABLE_SWITCHES = [
+  'strip.enabled', 'strip.hover_fade', 'strip.show_over_fullscreen',
+  'notifications.needs_you', 'notifications.renotify', 'notifications.long_turn', 'notifications.errors',
+  'other.launch_at_login',
+];
+
 test('every switch sends one whole, valid Settings v1 that changes only that field', async () => {
   const p = await open(START);
   const switches = await p.evaluate(() => [...document.querySelectorAll('input[type="checkbox"][data-path]:not([disabled])')].map((e) => e.dataset.path));
-  assert.ok(switches.length >= 10, 'found ' + switches.length + ' switches');
+  assert.deepEqual(switches, USABLE_SWITCHES);
   let prev = await p.evaluate(() => window.__bhSettings.saved);
   assert.deepEqual(prev, START);
   for (const path of switches) {
@@ -90,8 +97,7 @@ test('every switch sends one whole, valid Settings v1 that changes only that fie
     const v = validate('settings', sent);
     assert.ok(v.ok, path + ': sent settings must be valid Settings v1: ' + JSON.stringify(v.issues));
     const changed = diff(prev, sent);
-    if (path === 'sound.quiet_hours') assert.ok(changed.every((c) => c.startsWith('sound.quiet_hours')) && changed.length >= 1, path + ' changed ' + changed);
-    else assert.deepEqual(changed, [path], path + ' must change only itself');
+    assert.deepEqual(changed, [path], path + ' must change only itself');
     await p.waitForFunction((s) => JSON.stringify(window.__bhSettings.saved) === JSON.stringify(s), sent);
     prev = sent;
   }
@@ -158,6 +164,67 @@ test('round trip: what was saved is what a reopened window shows', async () => {
   assert.equal(await q.isChecked('input[data-path="other.reduced_motion"][value="follow_os"]'), true);
   assert.ok(!(await q.evaluate(() => document.documentElement.classList.contains('reduce-motion'))), 'follow_os leaves motion to the OS setting');
   await q.ctx.close();
+});
+
+// Issue 15: the agent's folder changed after the hooks were connected.
+const SAID = 'Busyholm is still connected in ~/.claude/settings.json, so disconnect that before you connect ~/cfg/claude/settings.json.';
+const ELSEWHERE = {
+  ...CONNECT,
+  parts: CONNECT.parts.map((x) => (x.part === 'claude_hooks' ? { ...x, connected: true, elsewhere: SAID } : x)),
+  any_connected: true,
+};
+
+test('Disconnect all shows preview notes before applying any changes', async () => {
+  const p = await h.page({ settings: START, connect: ELSEWHERE, surface: 'settings' });
+  await p.goto(h.base + 'settings.html');
+  const notes = ['Settings folder unavailable.', 'Hooks may still be present.'];
+  await p.evaluate((notes) => {
+    const core = window.__TAURI__.core;
+    const invoke = core.invoke;
+    core.invoke = async (cmd, args) => {
+      const result = await invoke(cmd, args);
+      if (cmd === 'bh_disconnect_preview') result.notes = notes;
+      return result;
+    };
+  }, notes);
+  await p.click('#disconnect-all');
+  await p.waitForSelector('dialog[open]');
+  assert.deepEqual(await p.locator('dialog[open] .file-note').allTextContents(), notes);
+  assert.equal(await p.evaluate(() => window.__fake.calls.some((c) => c.cmd === 'bh_connect_apply')), false);
+  await p.ctx.close();
+});
+
+test('hooks in another folder: Settings says where they are and disconnects them', async () => {
+  const p = await h.page({ settings: START, connect: ELSEWHERE, surface: 'settings' }, { viewport: { width: 560, height: 640 } });
+  await p.goto(h.base + 'settings.html');
+  const row = '[data-row-part="claude_hooks"]';
+  await p.waitForSelector(row);
+  assert.equal(await p.textContent(row + ' code.path'), '~/.claude/settings.json');
+  assert.equal(await p.textContent(row + ' .status'), SAID);
+  assert.equal(await p.getAttribute(row + ' .cov-mark', 'data-state'), 'degraded');
+  assert.equal(await p.textContent(row + ' button'), 'Disconnect');
+  if (process.env.SHOTS) await p.screenshot({ path: process.env.SHOTS + '/settings-elsewhere.png' });
+  assert.deepEqual(await axe(p), []);
+  await p.click(row + ' button');
+  await p.waitForSelector('dialog[open]');
+  assert.match(await p.textContent('dialog[open]'), /Disconnect Claude Code hooks\?/);
+  await p.click('dialog[open] #confirm-ok');
+  await p.waitForFunction(() => !document.querySelector('dialog[open]'));
+  assert.equal(await p.textContent(row + ' .status'), 'Not connected');
+  assert.equal(await p.textContent(row + ' button'), 'Connect');
+  assert.deepEqual(p.errors, []);
+  await p.ctx.close();
+});
+
+test('hooks in another folder cannot be chosen in setup, which says why', async () => {
+  const p = await h.page({ settings: START, connect: ELSEWHERE, surface: 'settings', onboarded: false }, { viewport: { width: 720, height: 640 } });
+  await p.goto(h.base + 'onboarding.html?step=choose');
+  await p.waitForSelector('#part-claude_hooks');
+  assert.equal(await p.isDisabled('#part-claude_hooks'), true);
+  assert.equal(await p.textContent('[data-part="claude_hooks"] .ob-path'), SAID);
+  if (process.env.SHOTS) await p.screenshot({ path: process.env.SHOTS + '/setup-elsewhere.png' });
+  assert.deepEqual(p.errors, []);
+  await p.ctx.close();
 });
 
 test('P1-1: Delete everything asks for confirmation, disconnects first and removes the data folder', async () => {

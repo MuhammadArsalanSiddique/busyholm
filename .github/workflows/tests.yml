@@ -34,8 +34,20 @@ jobs:
         run: npm ci
       - name: Run npm tests
         run: npm test
+      - name: Run OpenCode plugin tests
+        run: npm run test:wp06
+      - name: Run progression engine tests
+        run: npm test
+        working-directory: world/grow
       - name: Run Rust workspace tests
         run: cargo test --workspace --locked -- --test-threads=1
+      - name: Run Codex collector tests
+        run: cargo test --locked
+        working-directory: collector-codex
+      - name: Check that the app code opens no internet connection
+        run: |
+          python3 tools/verify/run.py self-test
+          python3 tools/verify/run.py static-network
       - name: Check privacy scanner contract
         run: |
           npm run privacy:check -- fixtures/contracts

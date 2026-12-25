@@ -54,8 +54,9 @@ checkpoint persistence in the app data directory.
   diagnostics. Serde skips content fields without building a generic JSON value.
 - Tool failures are activity observations, not proof of a failed turn. Content
   in `response_item`, instructions, messages and compacted records is ignored.
-- Subagent hook `agent_id` and parent fields are supported when present. Their
-  fixture shapes are provisional in the research; real delivery is not verified.
+- A hook with an `agent_id` belongs to that subagent. Codex sets it on the hooks inside a
+  spawned subagent, next to the parent's `session_id` (`codex-rs/core/src/hook_runtime.rs`,
+  read on 2026-12-24); delivery by a real Codex is not verified.
 
 ## Files and processes
 
@@ -96,8 +97,6 @@ fixture result, not an end-to-end hook or renderer latency certification.
 
 ## Open review leads (unverified premises, deliberately not changed)
 
-- Hooks carrying `agent_id` outside `SubagentStart` and `SubagentStop`: the claim that Codex
-  sets it on every hook inside a subagent is only documented for Claude Code. Not assumed.
 - Windows process names with other letter case (`Codex.exe`): the real executable name is
   unverified and a desktop app of that name would become a false positive. Backslash paths
   and `codex.exe` already match.

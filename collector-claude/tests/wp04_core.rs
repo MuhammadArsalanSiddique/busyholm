@@ -317,6 +317,8 @@ fn claude_config_dir_overrides_the_default_root() {
     assert_eq!(ClaudeConfig::resolve(home, Some("")).root, Path::new("/home/u/.claude"));
     assert_eq!(ClaudeConfig::resolve(home, Some("  ")).root, Path::new("/home/u/.claude"));
     assert_eq!(ClaudeConfig::resolve(home, Some("/data/claude-work")).root, Path::new("/data/claude-work"));
+    assert_eq!(ClaudeConfig::resolve(home, Some("relative/dir")).root, Path::new("/home/u/.claude"), "a relative override is ignored");
+    assert_eq!(ClaudeConfig::resolve(home, Some("/data/claude ")).root, Path::new("/data/claude "), "spaces are kept, as the installer does");
 }
 
 #[test]

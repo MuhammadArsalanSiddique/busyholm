@@ -697,3 +697,48 @@ fn p2_2_part1_delete_everything_refuses_before_touching_claude_when_codex_hooks_
 }
 
 
+
+// ---------------------------------------------------------------------------------------------
+// The agent's folder changed after connecting (issue 15)
+// ---------------------------------------------------------------------------------------------
+
+/// What the pages get for one part.
+fn row(s: &Status, p: Part) -> Value {
+    serde_json::to_value(part(s, p)).unwrap()
+}
+
+#[test]
+fn hooks_in_another_folder_are_shown_there_and_have_to_be_disconnected_first() {
+    let mut e = env();
+    write_case(&e, Some(&fixture("settings", "ok-indent2")), None);
+    let before = e.snapshot();
+    round(&mut e.connector(), &[Part::ClaudeHooks, Part::ClaudeStatusline, Part::CodexHooks]).unwrap();
+    let old = e.layout.clone();
+    e.layout.claude_dir = e.home.join("cfg").join("claude");
+    std::fs::create_dir_all(&e.layout.claude_dir).unwrap();
+
+    let mut c = e.connector();
+    let st = c.status().unwrap();
+    let said = "Busyholm is still connected in ~/.claude/settings.json, so disconnect that before you connect ~/cfg/claude/settings.json.";
+    for p in [Part::ClaudeHooks, Part::ClaudeStatusline] {
+        let r = row(&st, p);
+        assert_eq!((&r["connected"], &r["path"], &r["elsewhere"]), (&json!(true), &json!("~/.claude/settings.json"), &json!(said)), "{p:?}");
+        assert_eq!(c.preview_connect(&[p]).unwrap_err(), said);
+    }
+    assert_eq!(row(&st, Part::CodexHooks)["path"], "~/.codex/hooks.json");
+    assert!(row(&st, Part::CodexHooks).get("elsewhere").is_none(), "Codex did not move");
+    assert!(!e.settings().exists(), "nothing was written");
+
+    let claude = [Part::ClaudeHooks, Part::ClaudeStatusline];
+    let pv = c.preview_disconnect(&claude).unwrap();
+    c.apply(pv.token).unwrap();
+    assert_eq!(std::fs::read(old.claude_settings()).unwrap(), fixture("settings", "ok-indent2"));
+    round(&mut c, &claude).unwrap();
+    let r = row(&c.status().unwrap(), Part::ClaudeHooks);
+    assert_eq!((&r["connected"], &r["path"], r.get("elsewhere")), (&json!(true), &json!("~/cfg/claude/settings.json"), None));
+
+    c.disconnect_all().unwrap();
+    assert!(!e.settings().exists());
+    e.layout = old;
+    assert_eq!(e.snapshot(), before);
+}

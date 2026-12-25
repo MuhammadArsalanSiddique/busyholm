@@ -1,6 +1,7 @@
 // H1: the release build entry points. Pure helpers; nothing here compiles or packages anything.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
@@ -79,6 +80,15 @@ test("verifyBundle fails loudly when the shim is missing and passes when present
   assert.doesNotThrow(() => verifyBundle(dir, { os: "linux" }));
 });
 
+test("releaseCargoEnv keeps build outputs local without changing the caller's target directory", () => {
+  const env = { CARGO_TARGET_DIR: "/tmp/shared", CARGO_BUILD_TARGET_DIR: "/tmp/other", CARGO_HOME: "/tmp/cargo" };
+  const release = releaseCargoEnv({ env });
+  assert.equal(release.CARGO_TARGET_DIR, undefined);
+  assert.equal(release.CARGO_BUILD_TARGET_DIR, undefined);
+  assert.equal(release.CARGO_HOME, env.CARGO_HOME);
+  assert.equal(env.CARGO_TARGET_DIR, "/tmp/shared");
+});
+
 test("releaseCargoEnv remaps home to ~ and repoRoot to busyholm in CARGO_ENCODED_RUSTFLAGS", () => {
   const flags = releaseRemapFlags({ homeDir: "/Users/alice", repoRoot: "/Users/alice/work/busyholm" });
   const homeIdx = flags.indexOf("--remap-path-prefix=/Users/alice=~");
@@ -94,4 +104,20 @@ test("releaseCargoEnv remaps home to ~ and repoRoot to busyholm in CARGO_ENCODED
   const encoded = env.CARGO_ENCODED_RUSTFLAGS.split("\x1f");
   assert.ok(encoded.includes("--remap-path-prefix=/Users/alice=~"));
   assert.ok(encoded.includes("--remap-path-prefix=/Users/alice/work/busyholm=busyholm"));
+});
+
+test("the release build downloads the crates of both workspaces before the offline licence check", { skip: process.platform === "win32" }, () => {
+  const dir = mkdtempSync(join(tmpdir(), "bh-release-"));
+  const log = join(dir, "calls.log");
+  const tool = (name, body) => writeFileSync(join(dir, name), "#!/bin/sh\n" + body + "\n", { mode: 0o755 });
+  tool("rustc", "echo 'host: aarch64-apple-darwin'");
+  tool("cargo", 'echo "cargo $*" >> "$CALLS"');
+  tool("python3", 'echo "python3 $*" >> "$CALLS"; exit 1'); // stop here: nothing is built
+  const r = spawnSync(process.execPath, [join(appRoot, "scripts", "build-release.mjs")], { env: { ...process.env, PATH: dir + ":/usr/bin:/bin", CALLS: log } });
+  assert.equal(r.status, 1);
+  assert.deepEqual(readFileSync(log, "utf8").trim().split("\n"), [
+    "cargo fetch --locked --target aarch64-apple-darwin --manifest-path Cargo.toml",
+    "cargo fetch --locked --target aarch64-apple-darwin --manifest-path app/src-tauri/Cargo.toml",
+    "python3 tools/verify/run.py licenses",
+  ]);
 });

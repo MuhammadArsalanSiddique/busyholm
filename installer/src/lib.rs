@@ -43,6 +43,8 @@ pub enum InstallError {
     StatusLineUnsupported { path: PathBuf, detail: String },
     BackupMissing { what: String },
     Manifest { detail: String },
+    /// The part is recorded in `old`, in another folder than `now`.
+    Elsewhere { old: PathBuf, now: PathBuf },
     ToolNotFound { dir: PathBuf },
     PluginSource { detail: String },
     Foreign { path: PathBuf, detail: String },
@@ -64,6 +66,7 @@ impl std::fmt::Display for InstallError {
             StatusLineUnsupported { path, detail } => write!(f, "{}: {detail}", path.display()),
             BackupMissing { what } => write!(f, "the saved copy of {what} is missing"),
             Manifest { detail } => write!(f, "install manifest: {detail}"),
+            Elsewhere { old, now } => write!(f, "Busyholm is still connected in {}, so disconnect that before you connect {}.", old.display(), now.display()),
             ToolNotFound { dir } => write!(f, "{} does not exist; is the tool installed?", dir.display()),
             PluginSource { detail } => write!(f, "plugin source: {detail}"),
             Foreign { path, detail } => write!(f, "{}: {detail}", path.display()),
@@ -125,6 +128,20 @@ impl Layout {
     pub fn opencode_plugin(&self) -> PathBuf {
         self.opencode_dir.join("plugins").join("busyholm.js")
     }
+    /// The file an install of `c` edits now.
+    pub fn path_of(&self, c: Component) -> PathBuf {
+        match c {
+            Component::ClaudeHooks | Component::ClaudeStatusline => self.claude_settings(),
+            Component::CodexHooks => self.codex_hooks(),
+            Component::OpencodePlugin => self.opencode_plugin(),
+        }
+    }
+    /// Why `c` cannot be installed now: `m` has it in another folder than the one the agent uses.
+    pub fn elsewhere(&self, c: Component, m: &InstallManifest) -> Option<InstallError> {
+        let now = self.path_of(c);
+        let entry = m.entries.iter().find(|e| e.target == c.target() && !same_file(&e.path, &now))?;
+        Some(InstallError::Elsewhere { old: PathBuf::from(&entry.path), now })
+    }
     pub fn shim_path(&self) -> PathBuf {
         self.data_dir.join("bin").join(if cfg!(windows) { "busyholm-hook.exe" } else { "busyholm-hook" })
     }
@@ -140,6 +157,13 @@ impl Layout {
     fn backup_path(&self, sha: &str) -> PathBuf {
         self.backups_dir().join(format!("{sha}.bak"))
     }
+}
+
+/// The same file, also when a folder on the way has another name (a link to it) or the last ones do not exist yet.
+fn same_file(recorded: &str, path: &Path) -> bool {
+    let real = |p: &Path| p.ancestors().skip(1).find_map(|dir| Some(std::fs::canonicalize(dir).ok()?.join(p.strip_prefix(dir).ok()?)));
+    let old = Path::new(recorded);
+    old == path || real(old).is_some_and(|o| real(path) == Some(o))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -427,6 +451,10 @@ impl Installer {
     /// Plan an install. Writes nothing.
     pub fn plan_install(&self, comps: &[Component], sources: &Sources) -> Result<Plan, InstallError> {
         let manifest_before = self.load_manifest()?;
+        // The manifest has one entry per component: a second folder would replace the only record of the first.
+        if let Some(e) = comps.iter().find_map(|c| self.layout.elsewhere(*c, &manifest_before)) {
+            return Err(e);
+        }
         let mut m = manifest_before.clone();
         let tag = m.owner_tag.clone().unwrap_or_else(random_tag);
         m.owner_tag = Some(tag.clone());
@@ -452,7 +480,10 @@ impl Installer {
             claude.push(Spec::Status { id: "claude-statusline" });
         }
         if !claude.is_empty() {
-            self.plan_config_install(&mut m, &tag, &self.layout.claude_settings(), &self.layout.claude_dir, claude, &mut files)?;
+            // Parts that share a file share its recorded name too.
+            let now = self.layout.claude_settings();
+            let path = m.entries.iter().find(|e| same_file(&e.path, &now)).map_or(now, |e| PathBuf::from(&e.path));
+            self.plan_config_install(&mut m, &tag, &path, &self.layout.claude_dir, claude, &mut files)?;
         }
         if want(Component::CodexHooks) {
             let spec = Spec::Hooks {
@@ -542,6 +573,12 @@ impl Installer {
                 Spec::Status { .. } => {
                     let make = |replaced: Option<(&str, &str)>| self.statusline_command(tag, replaced);
                     let si = ops::install_statusline(src, doc, &st, tag, &make, path)?;
+                    // A wrapper without a record is a copy from another folder. Nothing here can put the user's own back.
+                    let wraps = doc.root.last("statusLine").is_some_and(|(_, m)| src[m.value.start()..m.value.end()].contains("--prev-cmd"));
+                    if si.changes.unchanged > 0 && wraps && !m.entries.iter().any(|e| e.target == InstallTarget::ClaudeStatusline) {
+                        let detail = "it already has a Busyholm status line around your own that Busyholm has no record of; put your own back in this file first. Nothing was changed";
+                        return Err(InstallError::StatusLineUnsupported { path: path.to_path_buf(), detail: detail.into() });
+                    }
                     parts.push((spec, si.changes, si.replaced_text));
                 }
             }
@@ -820,7 +857,9 @@ impl Installer {
 
     fn plan_config_remove(&self, path: &Path, tag: &str, entries: &[ManifestEntry], all_selected: bool) -> Result<Outcome, InstallError> {
         let Some(old) = fsio::read_regular(path)? else {
-            return Ok(Outcome::Dropped(Some(format!("{} is already gone", path.display()))));
+            let away = !path.parent().is_some_and(Path::is_dir);
+            let why = if away { "was not found; if its folder is on a disk that is away, the Busyholm entries are still in it" } else { "is already gone" };
+            return Ok(Outcome::Dropped(Some(format!("{} {why}", path.display()))));
         };
         // the entry that came first describes the file as the user had it
         let mut ordered: Vec<&ManifestEntry> = entries.iter().collect();
@@ -1000,7 +1039,16 @@ impl Installer {
                 }
             }
         }
+        let mut recorded = &plan.manifest_before;
         for f in &plan.files {
+            if let (Some(_), Some(dir)) = (&f.new, f.path.parent()) {
+                if f.target == InstallTarget::ShimBinary {
+                    fsio::ensure_dir(&self.layout.data_dir)?;
+                    std::fs::create_dir_all(dir).map_err(|e| io_err(dir, e))?;
+                } else if f.target == InstallTarget::OpencodePlugin {
+                    std::fs::create_dir_all(dir).map_err(|e| io_err(dir, e))?;
+                }
+            }
             if plan.install {
                 // ownership is recorded first: a crash can leave a record without an edit (harmless),
                 // never an edit without a record
@@ -1008,15 +1056,13 @@ impl Installer {
             }
             match &f.new {
                 Some(bytes) => {
-                    if let Some(dir) = f.path.parent() {
-                        if f.target == InstallTarget::ShimBinary {
-                            fsio::ensure_dir(&self.layout.data_dir)?;
-                            std::fs::create_dir_all(dir).map_err(|e| io_err(dir, e))?;
-                        } else if f.target == InstallTarget::OpencodePlugin {
-                            std::fs::create_dir_all(dir).map_err(|e| io_err(dir, e))?;
+                    if let Err(e) = fsio::write_atomic(&f.path, bytes, f.mode) {
+                        if plan.install && self.load_manifest().is_ok_and(|m| m == f.manifest_after) {
+                            // the file is as it was, so what was just recorded for it is not there
+                            let _ = self.save_manifest(recorded);
                         }
+                        return Err(e);
                     }
-                    fsio::write_atomic(&f.path, bytes, f.mode)?;
                 }
                 None => {
                     fsio::remove_file(&f.path)?;
@@ -1030,6 +1076,7 @@ impl Installer {
             if !plan.install {
                 self.save_manifest(&f.manifest_after)?;
             }
+            recorded = &f.manifest_after;
         }
         if plan.manifest_final != plan.manifest_before || !plan.files.is_empty() {
             self.save_manifest(&plan.manifest_final)?;

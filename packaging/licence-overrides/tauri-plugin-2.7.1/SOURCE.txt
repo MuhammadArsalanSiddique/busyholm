@@ -1,3 +1,0 @@
-spdx: Apache-2.0 OR MIT
-https://raw.githubusercontent.com/tauri-apps/tauri/tauri-plugin-v2.7.1/LICENSE-APACHE-2.0
-https://raw.githubusercontent.com/tauri-apps/tauri/tauri-plugin-v2.7.1/LICENSE-MIT

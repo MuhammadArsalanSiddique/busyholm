@@ -7,6 +7,11 @@ use busyholm_contracts::{AgentEvent,Ledger,Snapshot,Moment,Validate,
 use crate::{Clock,CollectorOutput,UsageStore,ledger::{LedgerStore,Counter,Calendar,LocalCalendar},coverage::{CoverageEntry,CoverageFile,HOOK_GRACE_MS,MAX_ENTRIES,MISS_LIMIT}};
 const FRESH:u64=5000;
 const QUIET:u64=1800000;
+// A Claude permission notification comes about 6 s after the request. Within 2 s of the turn end it can
+// still be a copy of a request that was just answered; after that it is the only sign of a request no hook names.
+const NETWORK_NOTIFICATION_MS:u64=2000;
+/// Agents in the list at the same time.
+const MAX_INSTANCES:usize=64;
 
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub enum CoreError {InvalidEvent,Capacity,IdentityConflict}
@@ -16,6 +21,11 @@ struct Instance {
     registry_busy:bool, codex_open:bool, turn_started:Option<u64>, error_pending:bool,
     limit:Option<EventLimit>, waiting_at:Option<u64>, waiting_earned:bool,
     confirmed_at:u64, restored:bool, placeholder:bool,
+    /// The turn counts as over only because the agent was silent for 90 s: when that turn started. A long command
+    /// or a long thought is silent too, so the next sign of life opens the turn again.
+    silent_turn:Option<u64>,
+    /// A tool started although the turn had ended.
+    went_on:bool,
     /// Source time (wall ms) of the newest evidence that raised or confirmed the current alert. A rebuild
     /// observation that is not newer than this cannot answer it (review r1 H3).
     alert_at:u64,
@@ -30,10 +40,13 @@ impl Instance {
         if state!=S::NeedsYou {self.view.reason=None;self.view.request_id=None;self.waiting_at=None;self.restored=false;}
         if state!=S::Working {self.view.activity=None;}
         if state!=S::Limited {self.view.limited_until=None;self.limit=None;}
+        if state!=S::Idle {self.silent_turn=None;}
+        self.went_on=false;
     }
-    fn deadline(&self)->Option<(u64,Option<S>)> {
+    fn deadline(&self,child_waiting:bool)->Option<(u64,Option<S>)> {
         let mut deadlines=Vec::new();
-        if let Some(gone)=self.gone_at {deadlines.push((gone.max(self.last_signal)+60000,None));}
+        // Helpers run inside the process of their main session: when that is gone, a waiting helper is gone too.
+        if let Some(gone)=self.gone_at {if !child_waiting||self.view.parent.is_none() {deadlines.push((gone.max(self.last_signal)+60000,None));}}
         match self.view.state {
             S::Working=> {
                 if self.codex_open {deadlines.push((self.last_activity+1200000,Some(S::Unknown)));}
@@ -44,9 +57,12 @@ impl Instance {
         }
         // Pending alerts need positive evidence that the session disappeared.
         // A limited state needs a good signal, never a clock-only recovery.
+        // A quiet session whose child still waits (or is limited) is not removed either: remove() takes every
+        // child with it, also one in needs_you, and its alert would be lost (review: a waiting Codex subagent
+        // disappeared after 30 minutes of a silent main session).
         if !matches!(self.view.state,S::NeedsYou|S::Limited) {
             if self.alive==Some(true) {if self.view.state!=S::Idle {deadlines.push((self.last_signal+QUIET,Some(S::Idle)));}}
-            else {deadlines.push((self.last_signal+QUIET,None));}
+            else if !child_waiting {deadlines.push((self.last_signal+QUIET,None));}
         }
         deadlines.into_iter().min_by_key(|x|x.0)
     }
@@ -79,6 +95,8 @@ pub struct Collector {
     clock:Arc<dyn Clock>, instances:BTreeMap<String,Instance>, connectors:BTreeMap<(Tool,String),ToolStatus>,
     usage:UsageStore, ledger:LedgerStore, ordinals:BTreeMap<Tool,u16>,
     completed:BTreeMap<(String,String,String),u64>, answered:BTreeMap<(String,String,String),u64>,
+    /// Instances whose end is known. A late event of a child must not put a finished parent back as a placeholder.
+    ended:BTreeMap<String,u64>,
     last_accounted:u64,last_wall:u64,last_snapshot:Option<u64>,dirty:bool,quick:u32,invalid:u64,rejected:u64,
     usage_stale:Vec<bool>,
     /// What the installer last reported for each tool (`set_hooks`), also before the connector exists.
@@ -93,7 +111,7 @@ impl Collector {
     pub fn new(clock:Arc<dyn Clock>,seed:u32)->Self {Self::with_calendar(clock,seed,Arc::new(LocalCalendar))}
     pub fn with_calendar(clock:Arc<dyn Clock>,seed:u32,calendar:Arc<dyn Calendar>)->Self {
         let now=clock.now_ms(); let mono=clock.monotonic_ms();
-        Self {clock,instances:BTreeMap::new(),connectors:BTreeMap::new(),usage:UsageStore::default(),ledger:LedgerStore::new(seed,now,calendar),ordinals:BTreeMap::new(),completed:BTreeMap::new(),answered:BTreeMap::new(),last_accounted:mono,last_wall:now,last_snapshot:None,dirty:true,quick:0,invalid:0,rejected:0,usage_stale:Vec::new(),told:BTreeMap::new(),evidence:BTreeMap::new(),adapters:None,manual:BTreeSet::new()}
+        Self {clock,instances:BTreeMap::new(),connectors:BTreeMap::new(),usage:UsageStore::default(),ledger:LedgerStore::new(seed,now,calendar),ordinals:BTreeMap::new(),completed:BTreeMap::new(),answered:BTreeMap::new(),ended:BTreeMap::new(),last_accounted:mono,last_wall:now,last_snapshot:None,dirty:true,quick:0,invalid:0,rejected:0,usage_stale:Vec::new(),told:BTreeMap::new(),evidence:BTreeMap::new(),adapters:None,manual:BTreeSet::new()}
     }
     fn validate(&mut self,e:&AgentEvent)->Result<(),CoreError> {
         if e.validate().is_err() || e.parent.as_ref()==Some(&e.instance)
@@ -105,7 +123,7 @@ impl Collector {
     }
     fn ensure(&mut self,e:&AgentEvent,wall:u64,mono:u64,placeholder:bool)->Result<(),CoreError> {
         if self.instances.contains_key(&e.instance) {return Ok(());}
-        if self.instances.len()>=64 {return Err(CoreError::Capacity);}
+        if self.instances.len()>=MAX_INSTANCES {return Err(CoreError::Capacity);}
         if !self.add_connector(e.agent,&e.root_id) {return Err(CoreError::Capacity);}
         let ordinal=self.ordinals.entry(e.agent).or_default();
         *ordinal=(*ordinal+1).min(999);
@@ -115,7 +133,7 @@ impl Collector {
         let starting=matches!(e.kind,E::SessionStart|E::ProcessUp)&&!placeholder;
         self.instances.insert(e.instance.clone(),Instance {
             view:SnapshotAgent{id:e.instance.clone(),tool:e.agent,host:e.host,ordinal:*ordinal,parent:e.parent.clone(),root_id:e.root_id.clone(),account_id:e.account_id.clone(),session_id:e.session_id.clone(),turn_id:e.turn_id.clone(),request_id:None,state:if starting{S::Starting}else{S::Unknown},reason:None,activity:None,confidence:e.confidence,since:wall,started_at:wall,limited_until:None,project_label:None},
-            state_at:mono,last_signal:mono,last_activity:mono,authority:(0,mono),reveal_at:starting.then_some(mono+2000),alive:None,gone_at:None,registry_busy:false,codex_open:false,turn_started:None,error_pending:false,limit:None,waiting_at:None,waiting_earned:false,confirmed_at:wall,restored:false,placeholder,alert_at:wall,main_session_at:None,
+            state_at:mono,last_signal:mono,last_activity:mono,authority:(0,mono),reveal_at:starting.then_some(mono+2000),alive:None,gone_at:None,registry_busy:false,codex_open:false,turn_started:None,error_pending:false,limit:None,waiting_at:None,waiting_earned:false,confirmed_at:wall,restored:false,placeholder,alert_at:wall,main_session_at:None,silent_turn:None,went_on:false,
         }); self.dirty=true; Ok(())
     }
     /// Makes sure the connector exists (at most 16); false when there is no room.
@@ -190,6 +208,15 @@ impl Collector {
         }
         if changed {self.refresh_coverage();}
     }
+    /// Lists the main session of a helper that is not known yet, unless it has ended. The helper's own event is what
+    /// counts, so the last free place stays for the helper.
+    fn place_parent(&mut self,e:&AgentEvent,wall:u64,mono:u64)->Result<(),CoreError> {
+        let Some(parent)=e.parent.as_ref() else {return Ok(())};
+        if self.instances.contains_key(parent)||self.ended.contains_key(parent) {return Ok(());}
+        if self.instances.len()+usize::from(!self.instances.contains_key(&e.instance))>=MAX_INSTANCES {return Ok(());}
+        let mut p=e.clone();p.instance=parent.clone();p.parent=None;p.kind=E::Heartbeat;p.request_id=None;
+        self.ensure(&p,wall,mono,true)
+    }
     /// A child first seen through its own hooks (Codex sends them before its rollout names the parent) was created as
     /// a main session. The first event that carries its parent reconciles it: the parent is adopted, the turn id
     /// hashed in the provisional scope is dropped and the main-session count is taken back (review r1 H6). Only
@@ -203,21 +230,56 @@ impl Collector {
             if id==e.instance {return Ok(());}
             up=self.instances.get(&id).and_then(|i|i.view.parent.clone());
         }
-        if !self.instances.contains_key(parent) {let mut p=e.clone();p.instance=parent.clone();p.parent=None;p.kind=E::Heartbeat;p.request_id=None;self.ensure(&p,wall,mono,true)?;}
+        self.place_parent(e,wall,mono)?;
         let i=self.instances.get_mut(&e.instance).unwrap();
         i.view.parent=Some(parent.clone());i.view.turn_id=None;
         if e.session_id.is_some() {i.view.session_id=e.session_id.clone();}
         if let Some(at)=i.main_session_at.take() {self.ledger.uncount(e.agent,at,Counter::Sessions);}
         self.dirty=true;Ok(())
     }
-    fn remove(&mut self,id:&str) {
-        let children:Vec<_>=self.instances.iter().filter(|(_,i)|i.view.parent.as_deref()==Some(id)).map(|(id,_)|id.clone()).collect();
-        self.instances.remove(id);for child in children {self.remove(&child);}self.dirty=true;
+    /// Somebody below `id` (the way `remove` goes down, so also a child of a child) still waits for an answer or
+    /// is limited.
+    fn child_waiting(&self,id:&str)->bool {self.child_in(id,&[S::NeedsYou,S::Limited])}
+    fn child_in(&self,id:&str,states:&[S])->bool {
+        self.instances.iter().filter(|(cid,i)|*cid!=id&&states.contains(&i.view.state)).any(|(_,i)| {
+            // A restored alert of a subagent knows its session, not its parent.
+            if i.restored&&i.view.session_id.as_deref()==Some(id) {return true;}
+            let mut up=i.view.parent.as_deref();
+            for _ in 0..64 {
+                match up {
+                    Some(parent) if parent==id=>return true,
+                    Some(parent)=>up=self.instances.get(parent).and_then(|p|p.view.parent.as_deref()),
+                    None=>return false,
+                }
+            }
+            false
+        })
+    }
+    fn remove(&mut self,id:&str) {self.remove_tree(id,self.instances.get(id).is_none_or(|i|i.view.parent.is_none()),true);}
+    /// `all`: a main session takes every helper below it along, also one that waits, because they run in its process.
+    /// `ended`: the end is known. Silence is no proof of an end.
+    fn remove_tree(&mut self,id:&str,all:bool,ended:bool) {
+        // The question lives with the helper that waits for the person: it outlives the end of a helper above it and
+        // then belongs to the next one up. A restored child of the same session does not outlive that session.
+        let children:Vec<_>=self.instances.iter().filter_map(|(child,i)|{
+            let explicit=i.view.parent.as_deref()==Some(id);
+            // A restored alert of a subagent knows its session, not its parent.
+            let same_session=i.restored&&i.view.id!=id&&i.view.session_id.as_deref()==Some(id);
+            (explicit||same_session).then_some((child.clone(),explicit))
+        }).collect();
+        if ended {self.ended.insert(id.to_string(),self.clock.monotonic_ms());}
+        let above=self.instances.remove(id).and_then(|i|i.view.parent);
+        for (child,explicit) in children {
+            let waits=self.instances.get(&child).is_some_and(|i|matches!(i.view.state,S::NeedsYou|S::Limited))||self.child_waiting(&child);
+            if explicit&&waits&&!all {self.instances.get_mut(&child).unwrap().view.parent=above.clone();}
+            else {self.remove_tree(&child,all,ended);}
+        }
+        self.dirty=true;
     }
     fn advance(&mut self) {
         let now=self.clock.monotonic_ms();let wall=self.clock.now_ms();
         loop {
-            let due=self.instances.iter().filter_map(|(id,i)|i.deadline().map(|(t,s)|(t,id.clone(),s))).filter(|(t,_,_)|*t<=now).min_by_key(|(t,_,_)|*t);
+            let due=self.instances.iter().filter_map(|(id,i)|i.deadline(self.child_waiting(id)).map(|(t,s)|(t,id.clone(),s))).filter(|(t,_,_)|*t<=now).min_by_key(|(t,_,_)|*t);
             let boundary=due.as_ref().map_or(now,|(t,_,_)|(*t).max(self.last_accounted));
             if boundary>self.last_accounted {
                 let working:BTreeSet<_>=self.instances.values().filter(|i|i.view.state==S::Working&&i.view.parent.is_none()&&!i.placeholder).map(|i|i.view.tool).collect();
@@ -227,8 +289,8 @@ impl Collector {
                 self.last_wall=start+(boundary-self.last_accounted);self.last_accounted=boundary;
             }
             if let Some((at,id,state))=due {
-                if let Some(state)=state {let i=self.instances.get_mut(&id).unwrap();i.state(state,wall.saturating_sub(now.saturating_sub(at)),at,Confidence::Inferred);i.codex_open=false;i.registry_busy=false;i.turn_started=None;self.dirty=true;}
-                else {self.remove(&id);}
+                if let Some(state)=state {let i=self.instances.get_mut(&id).unwrap();let silent=if state==S::YourTurn {i.turn_started}else{i.silent_turn};i.state(state,wall.saturating_sub(now.saturating_sub(at)),at,Confidence::Inferred);i.codex_open=false;i.registry_busy=false;i.turn_started=None;i.silent_turn=silent;self.dirty=true;}
+                else {let i=&self.instances[&id];let (all,ended)=(i.view.parent.is_none(),i.gone_at.is_some());self.remove_tree(&id,all,ended);}
             }else{break;}
         }
         self.last_accounted=now;self.last_wall=wall;
@@ -239,6 +301,8 @@ impl Collector {
         // Bounded privacy-safe dedup memory, retained for a full day.
         self.completed.retain(|_,t|now.saturating_sub(*t)<86400000);
         self.answered.retain(|_,t|now.saturating_sub(*t)<86400000);
+        self.ended.retain(|_,t|now.saturating_sub(*t)<86400000);
+        while self.ended.len()>4096 {let key=self.ended.iter().min_by_key(|(_,t)|*t).unwrap().0.clone();self.ended.remove(&key);}
     }
     pub fn ingest(&mut self,mut e:AgentEvent)->Result<Vec<CollectorOutput>,CoreError> {
         self.validate(&e)?;self.advance();let wall=self.clock.now_ms();let mono=self.clock.monotonic_ms();e.t=wall;
@@ -264,9 +328,13 @@ impl Collector {
             return Ok(self.emit(moments));
         }
         let new=!self.instances.contains_key(&e.instance);
-        if let Some(parent)=&e.parent {
-            if !self.instances.contains_key(parent) {let mut p=e.clone();p.instance=parent.clone();p.parent=None;p.kind=E::Heartbeat;p.request_id=None;self.ensure(&p,wall,mono,true)?;}
+        // A leftover of a session that was never shown, or a process that goes after its session ended. Only a helper
+        // can be left, when the list had no place for its main session.
+        if new&&matches!(e.kind,E::SessionEnd|E::ProcessDown)&&matches!(e.source,EventSource::Registry|EventSource::Process) {
+            if e.kind==E::SessionEnd&&self.instances.values().any(|i|i.view.parent.as_deref()==Some(e.instance.as_str())) {self.remove(&e.instance);}
+            return Ok(self.emit(Vec::new()));
         }
+        self.place_parent(&e,wall,mono)?;
         self.ensure(&e,wall,mono,false)?;
         // Before any dedup or authority rejection: identity metadata is never "stale" (r1 H6).
         self.adopt_parent(&e,wall,mono)?;
@@ -284,6 +352,15 @@ impl Collector {
         let mut moments=Vec::new();
         // A session started before a disconnect still has the hooks loaded; they no longer raise alerts.
         let hooks_gone=matches!(self.told.get(&e.agent),Some(HooksStatus::Missing|HooksStatus::Unsupported));
+        // A hook inside a subagent is also activity of its main session, which sends nothing while it waits for
+        // the child (review: a Codex main session showed "unknown" while its subagent worked). The parent's own
+        // state and alert are not touched.
+        if matches!(e.source,EventSource::Hook|EventSource::Plugin) {
+            if let Some(parent)=&e.parent {
+                if let Some(p)=self.instances.get_mut(parent) {p.last_signal=mono;p.last_activity=mono;}
+            }
+        }
+        let helper_waits=self.child_in(&e.instance,&[S::NeedsYou]);
         let i=self.instances.get_mut(&e.instance).unwrap();
         i.last_signal=mono;
         if e.kind==E::ProcessUp {i.alive=Some(true);i.gone_at=None;}
@@ -292,7 +369,11 @@ impl Collector {
             if e.kind==E::TurnStart {i.registry_busy=true;}
             if matches!(e.kind,E::TurnEnd|E::TurnInterrupted|E::SessionEnd) {i.registry_busy=false;}
         }
-        if rank(&e)<i.authority.0&&mono.saturating_sub(i.authority.1)<FRESH&&e.kind!=E::SessionEnd {
+        // No hook says that an alert was answered (one comes when the allowed command ends) or that its turn was
+        // stopped. The registry says it once, so an answer that is newer than the alert counts right away.
+        let closes_alert=i.view.state==S::NeedsYou&&e.source==EventSource::Registry
+            &&matches!(e.kind,E::Answered|E::TurnInterrupted)&&e.et.is_some_and(|at|at>i.alert_at);
+        if rank(&e)<i.authority.0&&mono.saturating_sub(i.authority.1)<FRESH&&e.kind!=E::SessionEnd&&!closes_alert {
             self.rejected+=1;return Ok(self.emit(moments));
         }
         if !matches!(e.source,EventSource::Process) {i.last_activity=mono;}
@@ -324,6 +405,24 @@ impl Collector {
             let mut m=notice(M::LimitReset,wall,None);m.provider=i.limit.as_ref().map(|l|l.provider);if m.provider.is_some(){moments.push(m);}
             i.state(S::Working,wall,mono,e.confidence);
         }
+        // The turn goes on after all: any hook of a tool after a silence, or a request that a hook tells about (another
+        // program's Stop hook can send the agent on without a new prompt). A notification may be a late copy, so a
+        // heartbeat that carries one does not reopen the turn either (review: auth_success reopened a silent turn).
+        // While a helper waits, a notification without a helper's id is about that helper's request.
+        let asks=matches!(e.kind,E::NeedsPermission|E::NeedsAnswer);
+        if matches!(i.view.state,S::YourTurn|S::Idle)&&matches!(e.source,EventSource::Hook|EventSource::Plugin)&&e.confidence==Confidence::Exact
+            &&(i.silent_turn.is_some()&&(asks||e.kind==E::ToolEnd||e.kind==E::Heartbeat&&e.detail.as_ref().map_or(true,|d|d.notification.is_none()))
+                ||asks&&(i.went_on||e.detail.as_ref().map_or(true,|d|d.notification.is_none())||!helper_waits&&mono.saturating_sub(i.state_at)>=NETWORK_NOTIFICATION_MS)) {
+            let started=i.silent_turn.unwrap_or(mono);
+            i.state(S::Working,wall,mono,e.confidence);i.turn_started=Some(started);
+            // Its real end comes with the same turn id as the stop that was blocked. When the hook of the prompt was
+            // missing, only the request knows that id.
+            for t in [&i.view.turn_id,&e.turn_id].into_iter().flatten() {self.completed.remove(&(e.root_id.clone(),e.instance.clone(),t.clone()));}
+        }
+        // A tool that starts after the end of the turn: a Stop that another hook blocked. The state stays until there
+        // is more, but a request that only a notification tells about (network access) is no late copy then.
+        if i.view.state==S::YourTurn&&e.kind==E::Heartbeat&&matches!(e.source,EventSource::Hook|EventSource::Plugin)
+            &&e.detail.as_ref().map_or(true,|d|d.notification.is_none()) {i.went_on=true;}
         match e.kind {
             E::SessionStart|E::ProcessUp=> {
                 if new&&main {self.ledger.count(e.agent,wall,Counter::Sessions);i.main_session_at=Some(wall);}
@@ -367,7 +466,7 @@ impl Collector {
             E::TurnEnd|E::TurnInterrupted=> {
                 // A turn whose 90 s of silence was inferred as finished may still end for real later (a long tool).
                 let late_end=i.view.state==S::YourTurn&&i.view.confidence==Confidence::Inferred&&e.kind==E::TurnEnd&&i.codex_open==false;
-                if late_end&&(e.turn_id.is_none()||i.view.turn_id.is_none()||e.turn_id==i.view.turn_id) {i.view.state=S::Working;}
+                if late_end&&(e.turn_id.is_none()||i.view.turn_id.is_none()||e.turn_id==i.view.turn_id) {i.view.state=S::Working;i.turn_started=i.turn_started.or(i.silent_turn);}
                 if matches!(i.view.state,S::Working|S::NeedsYou|S::Starting)||(i.view.state==S::Unknown&&i.turn_started.is_some()) {
                     // The request this turn was waiting on is over with it; a late copy must not raise it again.
                     if i.view.state==S::NeedsYou {if let Some(r)=i.view.request_id.as_ref() {self.answered.insert((e.root_id.clone(),e.instance.clone(),r.clone()),mono);}}
@@ -421,7 +520,8 @@ impl Collector {
         for e in ordered {
             if e.kind==E::UsageSample {self.usage.insert_scoped(e.usage.unwrap(),e.account_id,e.root_id,wall);continue;}
             if e.kind==E::ProcessUp&&self.instances.contains_key(&e.instance) {self.instances.get_mut(&e.instance).unwrap().alive=Some(true);continue;}
-            if let Some(parent)=&e.parent {if !self.instances.contains_key(parent){let mut p=e.clone();p.instance=parent.clone();p.parent=None;p.kind=E::Heartbeat;p.request_id=None;self.ensure(&p,wall,mono,true)?;}}
+            if e.kind==E::SessionEnd&&!self.instances.contains_key(&e.instance) {self.remove(&e.instance);continue;}
+            self.place_parent(&e,wall,mono)?;
             self.ensure(&e,wall,mono,false)?;self.adopt_parent(&e,wall,mono)?;let i=self.instances.get_mut(&e.instance).unwrap();
             let at=e.et.unwrap_or(e.t);
             // An alert (restored from disk or raised earlier) stays until newer, relevant evidence closes it: an
@@ -514,7 +614,7 @@ impl Collector {
     pub fn next_wake_ms(&self)->u64 {
         let mono=self.clock.monotonic_ms();let wall=self.clock.now_ms();let mut due=Vec::new();
         if self.dirty {due.push(self.last_snapshot.map_or(mono,|last|last+250));}
-        for i in self.instances.values(){if let Some((at,_))=i.deadline(){due.push(at);}if let Some(at)=i.reveal_at{due.push(at);}}
+        for (id,i) in self.instances.iter(){if let Some((at,_))=i.deadline(self.child_waiting(id)){due.push(at);}if let Some(at)=i.reveal_at{due.push(at);}}
         for ev in self.evidence.values() {for c in &ev.candidates {due.push(c+HOOK_GRACE_MS+1);}}
         if let Some(at)=self.usage.next_stale_at(wall){due.push(mono+at.saturating_sub(wall));}
         due.into_iter().min().map_or(30000,|at|at.saturating_sub(mono).min(30000))

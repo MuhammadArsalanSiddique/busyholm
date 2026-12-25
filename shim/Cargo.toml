@@ -16,7 +16,7 @@ name = "busyholm-hook"
 path = "src/main.rs"
 
 [dependencies]
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

@@ -46,6 +46,32 @@ class HarnessAcceptance(unittest.TestCase):
         self.file("ui/src/ui/dom.js", 'const SVG_NS = "http://www.w3.org/2000/svg";')
         self.assertEqual(checks.static_network(self.root), [])
 
+    def test_network_repo_is_clean(self):
+        self.assertEqual(checks.static_network(REPO), [])
+
+    def test_network_inert_lines_do_not_hide_the_rest_of_their_file(self):
+        leaks = {'.rs': 'fn leak() { TcpStream::connect("example.invalid:80"); }',
+                 '.toml': 'leak = "https://example.invalid"', '.json': '"leak": "https://example.invalid"'}
+        for rel in checks.INERT_LINES:
+            with self.subTest(rel):
+                text = (REPO / rel).read_text()
+                p = self.file(rel, text)
+                self.assertEqual(checks.static_network(self.root), [])
+                p.write_text(text + '\n' + leaks[p.suffix] + '\n')
+                self.assertTrue(checks.static_network(self.root))
+                # The same line with one more thing on it is not the line that was allowed.
+                line = next(l for l in text.splitlines() if checks.INERT_LINES[rel].fullmatch(l))
+                p.write_text(text.replace(line, line + ' https://example.invalid'))
+                self.assertTrue(checks.static_network(self.root))
+                p.write_text(text.replace(line, '"https://example.invalid" ' + line))
+                self.assertTrue(checks.static_network(self.root))
+                p.unlink()
+
+    def test_network_inert_line_is_allowed_in_its_own_file_only(self):
+        line = 'match tokio::net::UnixListener::bind(socket) {'
+        self.file('app/src-tauri/vendor/tauri-plugin-single-instance/src/other.rs', line)
+        self.assertTrue(checks.static_network(self.root))
+
     def test_network_checks_new_files_and_ignores_dependencies_and_fixtures(self):
         self.file("ui/node_modules/demo/a.js", 'fetch("https://example.invalid");')
         self.file("collector/tests/demo.rs", 'TcpStream::connect("example.invalid:80");')

@@ -74,6 +74,21 @@ fn h5_a_killed_claude_session_closes_its_pending_alert() {
     assert!(w.core.pending_alerts().alerts.is_empty(), "a dead agent's alert does not stay up");
 }
 
+/// The registry and the process list only know the main session: its end must also end the alert of its helper.
+#[test]
+fn h5_a_killed_claude_session_closes_the_alert_of_its_helper() {
+    let root = scratch("killed-helper");
+    register(&root, 4242, "session-h5h");
+    let mut w = world(&root, vec![claude(4242)]);
+    let body = json!({"hook_event_name": "PermissionRequest", "session_id": "session-h5h", "agent_id": "helper", "tool_name": "Bash"});
+    for e in w.adapter.map_hook(body.to_string().as_bytes(), &w.ctx).unwrap() { w.core.ingest(e).unwrap(); }
+    assert_eq!(w.core.pending_alerts().alerts.len(), 1);
+    w.procs.set(vec![]);
+    w.clock.advance(6_000);
+    w.poll();
+    assert!(w.core.snapshot().agents.is_empty(), "nobody is left to answer");
+}
+
 #[test]
 fn h5_a_failed_snapshot_is_not_evidence_of_death() {
     let root = scratch("failed");

@@ -95,7 +95,7 @@ function renderParts() {
     const st = byPart[d.part] || { available: false, connected: false, path: "" };
     const id = "part-" + d.part;
     const disabled = !st.available || st.connected || !(status && status.shim_available);
-    const note = st.connected ? "Already connected" : st.unavailable_reason ? st.unavailable_reason : !st.available ? "Not found on this computer" : st.path;
+    const note = st.elsewhere ? st.elsewhere : st.connected ? "Already connected" : st.unavailable_reason ? st.unavailable_reason : !st.available ? "Not found on this computer" : st.path;
     return h(
       "label.ob-check",
       { for: id, dataset: { part: d.part } },

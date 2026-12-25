@@ -94,8 +94,12 @@ pub struct PartStatus {
     pub pending_review: bool,
     /// The tool's config folder exists.
     pub available: bool,
-    /// Display path of the file this part edits.
+    /// Display path of the file this part is connected in, or would be connected in now.
     pub path: String,
+    /// Set when the part is connected in another folder than the one the agent uses now: what to do about it,
+    /// in the words [`Connector::preview_connect`] refuses with.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub elsewhere: Option<String>,
     /// Set when this build does not offer the part at all (it can still be disconnected if installed).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unavailable_reason: Option<String>,
@@ -169,14 +173,6 @@ impl Connector {
         tilde_path(&self.home, p)
     }
 
-    fn part_path(&self, part: Part) -> PathBuf {
-        match part {
-            Part::ClaudeHooks | Part::ClaudeStatusline => self.layout().claude_settings(),
-            Part::CodexHooks => self.layout().codex_hooks(),
-            Part::OpencodePlugin => self.layout().opencode_plugin(),
-        }
-    }
-
     fn part_dir(&self, part: Part) -> &Path {
         match part {
             Part::ClaudeHooks | Part::ClaudeStatusline => &self.layout().claude_dir,
@@ -197,7 +193,8 @@ impl Connector {
                     connected: entry.is_some(),
                     pending_review: entry.is_some_and(|e| e.state == InstallState::PendingReview),
                     available: self.part_dir(part).is_dir() && self.offered(part),
-                    path: self.display(&self.part_path(part)),
+                    path: self.display(&entry.map_or_else(|| self.layout().path_of(part.component()), |e| PathBuf::from(&e.path))),
+                    elsewhere: self.layout().elsewhere(part.component(), &manifest).map(|e| self.err(e)),
                     unavailable_reason: (!self.offered(part)).then(|| OPENCODE_UNAVAILABLE.to_string()),
                 }
             })

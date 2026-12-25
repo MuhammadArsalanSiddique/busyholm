@@ -464,8 +464,8 @@ function renderConnect() {
     r.path.textContent = p.path || "";
     r.desc.textContent = p.part === "codex_hooks" && p.connected && p.pending_review ? info.pending : info.desc;
     const missing = p.available === false && !p.connected;
-    r.status.textContent = p.connected ? (p.pending_review ? "Waiting for approval in Codex" : "Connected") : p.unavailable_reason ? p.unavailable_reason : missing ? "Not found on this computer" : "Not connected";
-    r.mark.dataset.state = p.connected ? (p.pending_review ? "degraded" : "verified") : "unsupported";
+    r.status.textContent = p.elsewhere ? p.elsewhere : p.connected ? (p.pending_review ? "Waiting for approval in Codex" : "Connected") : p.unavailable_reason ? p.unavailable_reason : missing ? "Not found on this computer" : "Not connected";
+    r.mark.dataset.state = p.connected ? (p.pending_review || p.elsewhere ? "degraded" : "verified") : "unsupported";
     r.button.textContent = p.connected ? "Disconnect" : "Connect";
     r.button.dataset.action = p.connected ? "disconnect" : "connect";
     r.button.disabled = p.connected ? false : missing || !shimOk;
@@ -560,7 +560,7 @@ async function startDisconnectAll() {
       ];
   openDialog({
     title: "Disconnect all hooks?",
-    body,
+    body: [...body, ...(preview.notes || []).map((t) => h("p.file-note", { text: t }))],
     okLabel: "Disconnect all",
     okClass: "btn danger solid",
     noop,

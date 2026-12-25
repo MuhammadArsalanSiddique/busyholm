@@ -81,7 +81,7 @@ WP-11 commands (implemented in `src/shell/wp11_glue.rs` over `src/connect.rs`, `
 
 | Command | Arguments | Returns | Notes |
 |---|---|---|---|
-| `bh_connect_status` | none | `{ parts: [{ part, connected, pending_review, available, path }], any_connected, shim_available }` | Settings, popover, details. `path` shows the home folder as `~`. |
+| `bh_connect_status` | none | `{ parts: [{ part, connected, pending_review, available, path, elsewhere? }], any_connected, shim_available }` | Settings, popover, details. `path` shows the home folder as `~`. `elsewhere` is a sentence for the user, there when the part is connected in another folder than the one used now. |
 | `bh_connect_preview` | `{ parts }` | `{ token, files: [{ path, diff, note, creates, deletes }], notes, noop }` | Settings window only (onboarding runs there). Writes nothing. Parts: `claude_hooks`, `claude_statusline`, `codex_hooks`, `opencode_plugin`. |
 | `bh_disconnect_preview` | `{ parts }` (empty = everything Busyholm installed) | same as above | Settings window only. |
 | `bh_connect_apply` | `{ token }` | the new status, or an error string | Applies exactly the previewed plan, once; refuses if a file changed since the preview. Emits `bh:connect-status`. |
@@ -100,6 +100,8 @@ Click-through is decided by the core, not the page: the core polls the cursor (3
 ## Which agent folders are used
 
 Connect edits `settings.json` in `CLAUDE_CONFIG_DIR` (default `~/.claude`) and `hooks.json` in `CODEX_HOME` (default `~/.codex`), and the collector watches the same folders (`src/shell_env.rs`). An app opened from Finder, the Dock or at login does not get the variables that `~/.zshrc` exports, so on macOS Busyholm then asks the login shell once, at start, for these two variables only. A shell that takes longer than 5 seconds is not waited for, and the default folders are used. Onboarding and Settings show the file before anything is written.
+
+If one of these folders changes after connecting, the hooks stay where they are, and sessions that still use that folder keep raising alerts. Settings shows the file they are in. Connecting in the new folder is refused until the old one is disconnected.
 
 A settings file that is a symbolic link is refused, because Busyholm does not change files through links.
 
@@ -175,7 +177,7 @@ Debug builds only: `BUSYHOLM_FAKE_IDLE_FILE=<file>` (idle seconds, re-read each 
 | Where | Command | Status on 2026-10-12 |
 |---|---|---|
 | Pure logic, any OS | `cd src-tauri && cargo test --test ambient` | 17 of 17 pass on macOS and in the Linux VM (trigger against a fake idle source and each skip condition, exit guard rules) |
-| macOS, this Mac | `bash tests/macos/run-ambient.sh [1,2,3,4]` | 12 pass, 0 fail, 1 blocked (real posted keys and clicks need the PostEvent permission; replaced by the guard test with the cursor warped, the idle clock moved through the fake file, and a z-order check). Test 1: threshold, real fullscreen app (no scene during, one after), fake call/video, closed gate, opt-out. Test 2: a move over 8 px closes the window in 18 to 49 ms; 5 px does not. Test 3: `pmset -g assertions` sampled 10 times over 30 s, nothing owned by Busyholm or its new WebKit processes. Test 4 (old 2026-10-12 measurement of a placeholder page; see [`../reviews/2026-10-17-perf-attr-argon.md`](../reviews/2026-10-17-perf-attr-argon.md) for current integrated app measurements): 4.96% of one core summed over Busyholm and four WebKit processes, 2 minutes (budget 8%) |
+| macOS, this Mac | `bash tests/macos/run-ambient.sh [1,2,3,4]` | 12 pass, 0 fail, 1 blocked (real posted keys and clicks need the PostEvent permission; replaced by the guard test with the cursor warped, the idle clock moved through the fake file, and a z-order check). Test 1: threshold, real fullscreen app (no scene during, one after), fake call/video, closed gate, opt-out. Test 2: a move over 8 px closes the window in 18 to 49 ms; 5 px does not. Test 3: `pmset -g assertions` sampled 10 times over 30 s, nothing owned by Busyholm or its new WebKit processes. Test 4 (old 2026-10-12 measurement of a placeholder page): 4.96% of one core summed over Busyholm and four WebKit processes, 2 minutes (budget 8%) |
 | Windows | `tests/windows/ambient.ps1 -Binary ...` | Written on macOS, not run yet; `cargo xwin check` is clean. Covers the same three tests with real `SendInput` keys and clicks, a probe window beneath, `powercfg /requests` and `SystemExecutionState` |
 | Linux X11 | `tests/linux/ambient.sh [out dir] [tests]` | Ubuntu 24.04 aarch64 VM: 8 of 8 pass in the last full run of tests 1 to 3 (real `XScreenSaverQueryInfo` idle clock; real `xdotool` move, key and click close the scene in 4 to 30 ms; the click does not reach a Tk probe window beneath; no `Inhibit` call on the session bus). Test 2 repeated 5 times: 20 of 20 |
 

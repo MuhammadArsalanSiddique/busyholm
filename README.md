@@ -1,8 +1,8 @@
 # Busyholm
 
-[![Busyholm trailer](docs/demo.gif)](https://github.com/draarivpatel-ui/busyholm/releases/tag/v0.1.0)
+[![Busyholm trailer](docs/demo.gif)](https://github.com/draarivpatel-ui/busyholm/releases/tag/trailer-2)
 
-**[Watch the full demo video](https://github.com/draarivpatel-ui/busyholm/releases/tag/v0.1.0)**
+**[Watch the full demo video](https://github.com/draarivpatel-ui/busyholm/releases/tag/trailer-2)**
 
 
 A cozy papercut river island that lives along the bottom of your screen and grows from the activity of your AI coding agents. Each agent session becomes a small resident (a beaver, an otter, a hare, a hedgehog) that works on the island while the agent works. When an agent needs you, a resident rings the bell and raises a flag. Finished work becomes buildings, so a few weeks of coding leaves you with a village.
@@ -40,11 +40,15 @@ Download Busyholm for Apple silicon Macs from the [latest release](https://githu
 
 - macOS 11 or newer (Apple silicon or Intel).
 - Node.js 22.18 or newer and npm.
-- Rust 1.92 or newer (for the app; the collector crates need 1.85). `rustup` is the easiest way.
+- Rust 1.92 or newer. `rustup` is the easiest way.
 - Xcode Command Line Tools on macOS (`xcode-select --install`).
 - Optional, for the browser tests only: `playwright-core` 1.64.0, `axe-core` 4.14.0 and a Chrome or Chromium install.
 
 If `cargo` is not on your PATH, `source tools/env.sh` adds the usual Homebrew and `~/.cargo` locations for the current shell.
+
+## Install
+
+Download `Busyholm-0.1.1.dmg` or `Busyholm-0.1.1.app.zip` from the [v0.1.1 release](https://github.com/draarivpatel-ui/busyholm/releases/tag/v0.1.1) (Apple silicon only), and check it against `SHA256SUMS` on the same page. [INSTALL-UNSIGNED.md](INSTALL-UNSIGNED.md) walks through opening the unsigned app.
 
 ## Build and run
 
@@ -52,6 +56,7 @@ If `cargo` is not on your PATH, `source tools/env.sh` adds the usual Homebrew an
 npm ci                        # root workspaces: contracts, world, ui
 (cd world/art && npm ci)      # pinned esbuild, used by the renderer and ui builds
 (cd app && npm ci)            # pinned Tauri CLI
+node app/scripts/assemble-frontend.mjs --build-real   # the island and the settings pages, else dev shows plain placeholders
 
 cd app
 npm run dev                   # debug build; replays synthetic fixtures, no agents needed
@@ -98,7 +103,7 @@ node app/scripts/assemble-frontend.mjs     # builds app/dist, which the app shel
 python3 tools/verify/run.py self-test      # negative controls for the verification harness
 ```
 
-One renderer test drives headless Chrome and fails with "Playwright not found" until `playwright-core` is available. Install `playwright-core` 1.64.0 or set `PLAYWRIGHT_PATH` to a `playwright-core` package directory (see [`tools/lib/playwright.mjs`](tools/lib/playwright.mjs)).
+One renderer test drives headless Chrome and fails with "Playwright not found" until `playwright-core` is available. After `npm ci`, run `npm install --no-save playwright-core@1.64.0 axe-core@4.14.0` in the repository root, which leaves the lockfile alone, or set `PLAYWRIGHT_PATH` to a `playwright-core` package directory (see [`tools/lib/playwright.mjs`](tools/lib/playwright.mjs)). It draws the built pages, so it also needs the `--build-real` step from "Build and run".
 
 ## Privacy
 

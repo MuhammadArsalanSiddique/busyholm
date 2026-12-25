@@ -36,6 +36,11 @@ const cross = process.argv.includes("--cross-windows") || (os === "windows" && !
 const releaseEnv = releaseCargoEnv({ env: process.env, repoRoot });
 
 try {
+  // The licence check below reads every locked crate offline, so a fresh checkout has to download them first.
+  for (const manifest of ["Cargo.toml", "app/src-tauri/Cargo.toml"]) {
+    run("cargo", ["fetch", "--locked", "--target", host, "--manifest-path", manifest], repoRoot);
+  }
+
   // Generate third-party notices offline (Rust crates, npm packages, Fraunces OFL) so tauri.release.conf.json can bundle them.
   run("python3", ["tools/verify/run.py", "licenses"], repoRoot);
 

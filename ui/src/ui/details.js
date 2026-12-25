@@ -32,8 +32,10 @@ if (strip && strip.supported === false) {
 }
 
 function nameOf(agentId, tool) {
-  const a = M.agentsOf(snapshot).find((x) => x.id === agentId);
-  if (!a) return M.toolName(tool);
+  const agents = M.agentsOf(snapshot);
+  const own = agents.find((x) => x.id === agentId);
+  if (!own) return M.toolName(tool);
+  const a = agents.find((x) => x.id === own.parent) || own;
   return M.agentNames(a, { privacy: { project_names: false } }, M.toolCounts(M.agentsOf(snapshot))).primary;
 }
 

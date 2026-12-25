@@ -9,16 +9,16 @@ use std::path::{Path, PathBuf};
 
 use collector::contracts::common::{Host, InstanceId, Tool};
 use collector::contracts::AgentEvent;
-use collector::{Adapter, AdapterContext, AdapterError, Clock, SystemClock};
+use collector::{Adapter, AdapterContext, AdapterError, Call, Clock, SystemClock, Waits};
 use busyholm_contracts::agent_event::{EventKind, EventSource, StopReason};
 use busyholm_contracts::common::Confidence;
 use serde_json::Value;
 
 use crate::dedup::Dedup;
 use crate::fsx::{self, Fsx};
-use crate::hooks::{map_hook, MAX_BODY};
+use crate::hooks::{map_hook, request_of, text, MAX_BODY};
 use crate::pending::Draft;
-use crate::process::{ProcInfo, ProcessTracker};
+use crate::process::{may_be_claude, same_process_start, ProcInfo, ProcessTracker};
 use crate::registry::{parse_registry_entry, registry_file_pid, RegistryEntry, RegistryTracker};
 use crate::statusline::map_statusline;
 use crate::tailer::{tail_step, Start, TailState, BACKFILL_BYTES};
@@ -44,12 +44,11 @@ pub struct ClaudeConfig {
 }
 
 impl ClaudeConfig {
-    /// `CLAUDE_CONFIG_DIR` (when set and non-empty) wins; otherwise `<home>/.claude`.
+    /// An absolute `CLAUDE_CONFIG_DIR` wins, exactly as written; otherwise `<home>/.claude`. The installer
+    /// (`Layout::from_env_with`) ignores a relative or empty value too, so both use the same folder.
     pub fn resolve(home: &Path, config_dir_env: Option<&str>) -> ClaudeConfig {
-        match config_dir_env.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(dir) => ClaudeConfig { root: PathBuf::from(dir) },
-            None => ClaudeConfig { root: home.join(".claude") },
-        }
+        let root = config_dir_env.map(PathBuf::from).filter(|p| p.is_absolute());
+        ClaudeConfig { root: root.unwrap_or_else(|| home.join(".claude")) }
     }
     /// The default root for this user, from the environment. `None` when no home folder is known.
     pub fn from_environment() -> Option<ClaudeConfig> {
@@ -87,6 +86,7 @@ pub struct ClaudeCore {
     canonical_root: PathBuf,
     fsx: Fsx,
     dedup: Dedup,
+    waits: Waits,
     registry: RegistryTracker,
     process: ProcessTracker,
     dir: Directory,
@@ -105,6 +105,7 @@ impl ClaudeCore {
             cfg,
             fsx,
             dedup: Dedup::new(),
+            waits: Waits::default(),
             registry: RegistryTracker::new(),
             process: ProcessTracker::new(),
             dir: Directory::default(),
@@ -134,12 +135,29 @@ impl ClaudeCore {
 
     fn admit_all(&mut self, events: Vec<PendingEvent>, out: &mut Vec<AgentEvent>, mono_ms: u64) {
         for ev in events {
-            if self.dedup.admit_at(&ev, mono_ms) {
-                if ev.kind == EventKind::TurnStart {
-                    self.left_busy.remove(&ev.instance);
-                }
-                out.push(ev);
+            self.admit(ev, None, out, mono_ms);
+        }
+    }
+
+    /// `call` is the tool call that a hook is about.
+    fn admit(&mut self, mut ev: PendingEvent, call: Option<Call>, out: &mut Vec<AgentEvent>, mono_ms: u64) {
+        // The hook of one of several terminals with this session: the registry tells when the last one is gone.
+        if ev.kind == EventKind::SessionEnd && ev.source == EventSource::Hook && self.registry.open_in(&ev.instance) > 1 {
+            return;
+        }
+        // A notification is a request of its own only when it is not a late copy.
+        let copy = matches!(ev.kind, EventKind::NeedsPermission | EventKind::NeedsAnswer) && call.is_none();
+        if !copy {
+            self.waits.observe(&mut ev, call, mono_ms);
+        }
+        if self.dedup.admit_at(&ev, mono_ms) {
+            if copy {
+                self.waits.observe(&mut ev, None, mono_ms);
             }
+            if ev.kind == EventKind::TurnStart {
+                self.left_busy.remove(&ev.instance);
+            }
+            out.push(ev);
         }
     }
 
@@ -169,6 +187,7 @@ impl ClaudeCore {
         // A status line body with no rate_limits (not a subscriber, or before the first API
         // response) is valid and simply yields no samples.
         let is_status = !is_hook && obj.contains_key("session_id");
+        let (tool, call) = (text(obj, "tool_name").map(str::to_string), request_of(obj).map(str::to_string));
         drop(doc);
 
         let root = self.root_id(id);
@@ -188,8 +207,12 @@ impl ClaudeCore {
         } else {
             return Err(MapError::MissingField);
         };
+        let call_id = call.map(|id| env.scoped("req", &id));
         let mut out = Vec::new();
-        self.admit_all(events, &mut out, mono_ms);
+        for ev in events {
+            let call = tool.as_deref().map(|name| Call { name: Some(name), id: call_id.clone() });
+            self.admit(ev, call, &mut out, mono_ms);
+        }
         Ok(out)
     }
 
@@ -290,11 +313,16 @@ impl ClaudeCore {
         // 1. Registry.
         let entries = self.scan_registry();
         let procs = self.procs.clone();
-        // Only a pid that is ABSENT from the snapshot is dead. A pid that is present with a different start string
-        // (the time zone changed, or the scanner formats the start differently) is no evidence either way: unknown,
-        // so alive. The start string is deliberately not compared here.
-        let alive = |pid: u32, _start: &str| match &procs {
-            Some(list) => list.iter().any(|p| p.pid == pid),
+        // A registry file whose pid now runs another program is a leftover, not a terminal (review: a reused pid kept
+        // a session listed). Only a program that cannot be a Claude is left out.
+        self.registry.set_other_programs(procs.iter().flatten().filter(|p| !may_be_claude(&p.exe)).map(|p| p.pid).collect());
+
+        // A pid is dead when it is ABSENT from the snapshot, runs a program that cannot be a Claude, or has
+        // a different process start. A time-zone shift is not a different start; same_process_start knows that shape.
+        // A missing start says nothing: older registry entries did not always carry one.
+        let alive = |pid: u32, start: &str| match &procs {
+            Some(list) => list.iter().any(|p| p.pid == pid && may_be_claude(&p.exe)
+                && (start.is_empty() || p.start.is_empty() || same_process_start(start, &p.start))),
             None => true,
         };
         let reg = {
@@ -366,18 +394,19 @@ impl ClaudeCore {
 
         // 4. Registry left busy and nothing explained it: the user interrupted.
         if !rebuild {
-            let mut due: Vec<InstanceId> = self
+            let mut due: Vec<(InstanceId, u64)> = self
                 .left_busy
                 .iter()
                 .filter(|(_, since)| now_ms.saturating_sub(**since) >= GRACE_MS)
-                .map(|(i, _)| i.clone())
+                .map(|(i, since)| (i.clone(), *since))
                 .collect();
             due.sort();
-            for inst in due {
+            for (inst, since) in due {
                 self.left_busy.remove(&inst);
                 if self.dedup.has_open_turn(&inst) {
                     let ev = Draft::new(&env, EventKind::TurnInterrupted, EventSource::Registry, Confidence::Inferred, inst.clone(), env.host(&inst))
                         .account((env.account_of)(&inst))
+                        .et(Some(since))
                         .detail(|d| d.stop_reason = Some(StopReason::Interrupted))
                         .done();
                     self.admit_all(vec![ev], &mut out, mono_ms);

@@ -33,3 +33,17 @@ impl Clock for FakeClock {
     fn now_ms(&self) -> u64 { self.wall.load(Ordering::SeqCst) }
     fn monotonic_ms(&self) -> u64 { self.monotonic.load(Ordering::SeqCst) }
 }
+
+/// When this computer started (wall clock ms). `None` where that is not known.
+pub fn booted_at()->Option<u64> {
+    #[cfg(target_os="macos")] {
+        let mut at=libc::timeval{tv_sec:0,tv_usec:0};let mut len=std::mem::size_of::<libc::timeval>();
+        // SAFETY: the name is a C string; `at` is as long as `len` says.
+        let ok=unsafe {libc::sysctlbyname(c"kern.boottime".as_ptr(),(&mut at as *mut libc::timeval).cast(),&mut len,std::ptr::null_mut(),0)}==0;
+        (ok&&at.tv_sec>0).then(||at.tv_sec as u64*1000)
+    }
+    #[cfg(target_os="linux")] {
+        std::fs::read_to_string("/proc/stat").ok()?.lines().find_map(|l|l.strip_prefix("btime ")).and_then(|s|s.trim().parse::<u64>().ok()).map(|s|s*1000)
+    }
+    #[cfg(not(any(target_os="macos",target_os="linux")))] {None}
+}
