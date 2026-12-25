@@ -34,9 +34,11 @@ Early software, version 0.1.
 
 ## Install
 
-Download Busyholm for Apple silicon Macs from the [latest release](https://github.com/draarivpatel-ui/busyholm/releases/latest), then follow [INSTALL-UNSIGNED.md](INSTALL-UNSIGNED.md) for the unsigned-build steps.
+Download the `.dmg` or the `.app.zip` for Apple silicon Macs from the [latest release](https://github.com/draarivpatel-ui/busyholm/releases/latest), and check it against `SHA256SUMS` on the same page. Then follow [INSTALL-UNSIGNED.md](INSTALL-UNSIGNED.md), which walks through opening the unsigned app.
 
 ## Requirements
+
+You need these to build Busyholm yourself. The download above needs only macOS 11 or newer.
 
 - macOS 11 or newer (Apple silicon or Intel).
 - Node.js 22.18 or newer and npm.
@@ -45,10 +47,6 @@ Download Busyholm for Apple silicon Macs from the [latest release](https://githu
 - Optional, for the browser tests only: `playwright-core` 1.64.0, `axe-core` 4.14.0 and a Chrome or Chromium install.
 
 If `cargo` is not on your PATH, `source tools/env.sh` adds the usual Homebrew and `~/.cargo` locations for the current shell.
-
-## Install
-
-Download `Busyholm-0.1.1.dmg` or `Busyholm-0.1.1.app.zip` from the [v0.1.1 release](https://github.com/draarivpatel-ui/busyholm/releases/tag/v0.1.1) (Apple silicon only), and check it against `SHA256SUMS` on the same page. [INSTALL-UNSIGNED.md](INSTALL-UNSIGNED.md) walks through opening the unsigned app.
 
 ## Build and run
 
