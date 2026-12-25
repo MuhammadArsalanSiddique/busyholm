@@ -32,6 +32,10 @@ Early software, version 0.1.
 | Windows | Compiles and has an acceptance script, but has not been run on a real Windows desktop. |
 | Linux | X11 only, experimental; the strip is withheld on window managers where click-through fails. Wayland has no strip yet (the details window is the fallback). |
 
+## Install
+
+Download Busyholm for Apple silicon Macs from the [latest release](https://github.com/draarivpatel-ui/busyholm/releases/latest), then follow [INSTALL-UNSIGNED.md](INSTALL-UNSIGNED.md) for the unsigned-build steps.
+
 ## Requirements
 
 - macOS 11 or newer (Apple silicon or Intel).
@@ -41,8 +45,6 @@ Early software, version 0.1.
 - Optional, for the browser tests only: `playwright-core` 1.64.0, `axe-core` 4.14.0 and a Chrome or Chromium install.
 
 If `cargo` is not on your PATH, `source tools/env.sh` adds the usual Homebrew and `~/.cargo` locations for the current shell.
-
-For a step-by-step walkthrough of installing Busyholm, see the [install guide](docs/install.md).
 
 ## Build and run
 
